@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <title>Holding Pattern</title>
+    <meta name="claude:search" content="A prototype of a low-poly 3D arcade dogfight game. You steer a small propeller plane over an island with a thumb stick or the mouse, boost, and fly through a loop of rings against the clock while practice planes circle. It is an early flight test for a multiplayer plane game meant to run inside Discord." />
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+    <div id="hud">
+      <div id="stats"></div>
+      <div id="boost"><div id="boost-fill"></div></div>
+      <div id="status"></div>
+      <div id="rings"></div>
+      <div id="fps"></div>
+      <button id="btn-settings" type="button">Steering</button>
+    </div>
+    <div id="markers"></div>
+    <div id="stick"><div id="stick-knob"></div></div>
+    <div id="buttons">
+      <button id="btn-turn" type="button">180°</button>
+      <button id="btn-boost" type="button">BOOST</button>
+    </div>
+    <div id="help">
+      <p><b>Phone:</b> drag on the left half to steer, hold BOOST, tap 180° to turn around.</p>
+      <p><b>Desktop:</b> point the mouse where to fly, or W A S D. Shift boosts, E turns around.</p>
+      <p>Fly through the yellow rings in order.</p>
+      <label class="setting">Steering <span id="sens-label"></span>
+        <input id="sens" type="range" min="0.4" max="1.5" step="0.05" value="0.8" />
+      </label>
+      <label class="setting check"><input id="invert" type="checkbox" /> Pull back to climb (flight-stick style)</label>
+      <button id="help-close" type="button">Fly</button>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,22 @@
+{
+  "name": "holding-pattern",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Low-poly 3D dogfight for Discord Activities (prototype, steps 1-5)",
+  "workspaces": [
+    "client",
+    "server"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace client",
+    "dev:server": "npm run dev --workspace server",
+    "build": "npm run build --workspace client",
+    "typecheck": "npm run typecheck --workspace client && npm run typecheck --workspace server",
+    "test": "node --experimental-strip-types shared/flight.test.ts && npm run test:mp --workspace server",
+    "start": "npm run start --workspace server"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

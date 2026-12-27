@@ -1,0 +1,43 @@
+:root {
+  --sat: var(--discord-safe-area-inset-top, env(safe-area-inset-top, 0px));
+  --sab: var(--discord-safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+  --sal: var(--discord-safe-area-inset-left, env(safe-area-inset-left, 0px));
+  --sar: var(--discord-safe-area-inset-right, env(safe-area-inset-right, 0px));
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; height: 100%; overflow: hidden; background: #8fc3e8;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+#game { display: block; width: 100vw; height: 100vh; }
+#hud {
+  position: fixed; inset: 0; pointer-events: none; color: #fff;
+  text-shadow: 0 1px 2px rgba(0,0,0,.6);
+  padding: calc(10px + var(--sat)) calc(12px + var(--sar)) calc(10px + var(--sab)) calc(12px + var(--sal));
+}
+#stats { font-size: 14px; font-variant-numeric: tabular-nums; }
+#boost { width: 140px; height: 8px; margin-top: 6px; background: rgba(0,0,0,.35); border-radius: 4px; overflow: hidden; }
+#boost-fill { height: 100%; width: 100%; background: #ffb43a; }
+#status { margin-top: 6px; font-size: 12px; opacity: .85; }
+#rings { position: absolute; top: calc(10px + var(--sat)); left: 50%; transform: translateX(-50%); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+#fps { position: absolute; top: calc(10px + var(--sat)); right: calc(12px + var(--sar)); font-size: 12px; opacity: .8; }
+#markers { position: fixed; inset: 0; pointer-events: none; }
+.marker { position: absolute; width: 0; height: 0; border-left: 9px solid transparent; border-right: 9px solid transparent; border-bottom: 16px solid #ff4a4a; transform-origin: 50% 60%; display: none; }
+.marker.ring { border-bottom-color: #ffe14a; }
+#stick { position: fixed; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%; border: 2px solid rgba(255,255,255,.5); background: rgba(0,0,0,.12); display: none; pointer-events: none; }
+#stick-knob { position: absolute; left: 50%; top: 50%; width: 48px; height: 48px; margin: -24px 0 0 -24px; border-radius: 50%; background: rgba(255,255,255,.75); }
+#buttons { position: fixed; right: calc(16px + var(--sar)); bottom: calc(16px + var(--sab)); display: none; gap: 14px; align-items: flex-end; }
+#buttons button { width: 76px; height: 76px; border-radius: 50%; border: 2px solid rgba(255,255,255,.7); background: rgba(0,0,0,.28); color: #fff; font-weight: 700; font-size: 13px; touch-action: none; }
+#buttons button.active { background: rgba(255,180,58,.6); }
+#buttons button:disabled { opacity: .4; }
+body.touch #buttons { display: flex; }
+#help { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); max-width: min(420px, 90vw); background: rgba(10,25,40,.82); color: #fff; padding: 16px 20px; border-radius: 12px; font-size: 14px; line-height: 1.4; }
+#help p { margin: 0 0 8px; }
+#help button { margin-top: 6px; padding: 8px 22px; border: 0; border-radius: 8px; background: #ffb43a; color: #1a1a1a; font-weight: 700; font-size: 15px; }
+#btn-settings { position: absolute; top: calc(30px + var(--sat)); right: calc(12px + var(--sar)); pointer-events: auto; padding: 6px 12px; border: 1px solid rgba(255,255,255,.6); border-radius: 8px; background: rgba(0,0,0,.28); color: #fff; font-size: 13px; }
+.setting { display: block; margin: 10px 0 4px; font-size: 14px; }
+.setting input[type=range] { display: block; width: 100%; height: 32px; margin-top: 4px; accent-color: #ffb43a; }
+.setting.check { display: flex; gap: 8px; align-items: center; }
+.setting.check input { width: 20px; height: 20px; accent-color: #ffb43a; }
