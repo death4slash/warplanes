@@ -545,7 +545,7 @@ function frame(now: number) {
   // Chase camera, or a slow fly-around of the island behind the joining screen
   if (lobbyShown) {
     const a = now / 20000;
-    camPos.set(Math.sin(a) * 1050, 320, Math.cos(a) * 1050);
+    camPos.set(Math.sin(a) * 1100, 170, Math.cos(a) * 1100); // below the cloud layer
     camera.position.copy(camPos);
     lookAt.set(0, 40, 0);
   } else {
