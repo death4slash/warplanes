@@ -1,5 +1,5 @@
 // Input: floating thumb stick + buttons on touch, mouse aim or keys on desktop.
-import type { FlightInput } from "../../shared/flight";
+import type { ShipInput } from "../../shared/sim.ts";
 
 const STICK_RADIUS = 85; // px of thumb travel for full turn
 const STICK_DEADZONE = 0.15;
@@ -30,6 +30,8 @@ export class Controls {
   private mouse = { x: 0, y: 0, active: false };
   private keys = new Set<string>();
   private boostHeld = false;
+  private fireHeld = false;
+  private mouseFire = false;
   private quickTurnQueued = false;
   settings: SteeringSettings = { sensitivity: 0.8, invertPitch: false };
 
@@ -37,6 +39,7 @@ export class Controls {
   private knobEl = document.getElementById("stick-knob")!;
   private boostBtn = document.getElementById("btn-boost") as HTMLButtonElement;
   private turnBtn = document.getElementById("btn-turn") as HTMLButtonElement;
+  private fireBtn = document.getElementById("btn-fire") as HTMLButtonElement;
 
   constructor(private canvas: HTMLCanvasElement) {
     if (this.isTouch) document.body.classList.add("touch");
@@ -46,7 +49,7 @@ export class Controls {
     window.addEventListener("pointerup", (e) => this.onUp(e));
     window.addEventListener("pointercancel", (e) => this.onUp(e));
     window.addEventListener("mouseleave", () => (this.mouse.active = false));
-    window.addEventListener("blur", () => this.keys.clear());
+    window.addEventListener("blur", () => { this.keys.clear(); this.mouseFire = false; this.fireHeld = false; });
 
     window.addEventListener("keydown", (e) => {
       this.keys.add(e.code);
@@ -61,6 +64,7 @@ export class Controls {
       btn.addEventListener("pointercancel", off);
     };
     hold(this.boostBtn, (v) => (this.boostHeld = v));
+    hold(this.fireBtn, (v) => (this.fireHeld = v));
     this.turnBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); this.quickTurnQueued = true; });
     document.addEventListener("contextmenu", (e) => e.preventDefault());
   }
@@ -68,6 +72,7 @@ export class Controls {
   private onDown(e: PointerEvent) {
     if (e.pointerType === "mouse") {
       if (e.button === 2) this.boostHeld = true;
+      if (e.button === 0) this.mouseFire = true;
       return;
     }
     // Touch: left half starts the floating stick
@@ -99,6 +104,7 @@ export class Controls {
   private onUp(e: PointerEvent) {
     if (e.pointerType === "mouse") {
       if (e.button === 2) this.boostHeld = false;
+      if (e.button === 0) this.mouseFire = false;
       return;
     }
     if (e.pointerId === this.stickId) {
@@ -112,7 +118,7 @@ export class Controls {
     this.turnBtn.disabled = !ready;
   }
 
-  read(): FlightInput {
+  read(): ShipInput {
     let turn = 0, pitch = 0;
     const sens = this.settings.sensitivity;
     const k = this.keys;
@@ -134,11 +140,12 @@ export class Controls {
     }
     if (this.settings.invertPitch) pitch = -pitch;
 
-    const input: FlightInput = {
+    const input: ShipInput = {
       turn,
       pitch,
       boost: this.boostHeld || k.has("ShiftLeft") || k.has("ShiftRight"),
       quickTurn: this.quickTurnQueued,
+      fire: this.fireHeld || this.mouseFire || k.has("Space"),
     };
     this.quickTurnQueued = false;
     return input;

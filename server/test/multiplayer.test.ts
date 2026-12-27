@@ -5,7 +5,8 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
-import { stepPlane, type FlightInput, type PlaneState } from "../../shared/flight.ts";
+import { stepPlane, type PlaneState } from "../../shared/flight.ts";
+import type { ShipInput } from "../../shared/sim.ts";
 import { decodeSnapshot, encodeInput, seqNewer, TICK_RATE, type RosterMsg, type Snapshot } from "../../shared/protocol.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -26,7 +27,7 @@ class Bot {
   snapshots = 0;
   bytes = 0;
   seq = 0;
-  pending: { seq: number; input: FlightInput }[] = [];
+  pending: { seq: number; input: ShipInput }[] = [];
   predicted: PlaneState | null = null;
   maxPredictionError = 0;
   errorSum = 0;
@@ -62,7 +63,7 @@ class Bot {
     });
   }
 
-  send(input: FlightInput) {
+  send(input: ShipInput) {
     if (!this.predicted) return;
     this.seq = (this.seq + 1) & 0xffff;
     this.pending.push({ seq: this.seq, input });
@@ -90,8 +91,8 @@ try {
   const startYaw = a.predicted!.yaw;
   const t0 = Date.now(), bytes0 = a.bytes;
   for (let i = 0; i < 60; i++) {
-    a.send({ turn: 1, pitch: 0.3, boost: i < 30, quickTurn: false });
-    b.send({ turn: 0, pitch: 0, boost: false, quickTurn: false });
+    a.send({ turn: 1, pitch: 0.3, boost: i < 30, quickTurn: false, fire: i % 2 === 0 });
+    b.send({ turn: 0, pitch: 0, boost: false, quickTurn: false, fire: false });
     await sleep(1000 / TICK_RATE);
   }
   await sleep(300);
@@ -101,6 +102,8 @@ try {
   assert.ok(a.last!.own!.yaw < startYaw - 0.8, `A turned right on the server (yaw ${startYaw.toFixed(2)} -> ${a.last!.own!.yaw.toFixed(2)})`);
   const aSeenByB = b.last!.others.find((p) => p.id === a.id)!;
   assert.ok(aSeenByB, "B sees A's plane");
+  assert.ok(aSeenByB.alive && aSeenByB.health > 0, "B sees A's health and status");
+  assert.ok(a.last!.ownStatus && a.last!.ownStatus.health > 0, "A gets its own health");
   const dist = Math.hypot(aSeenByB.x - a.last!.own!.x, aSeenByB.y - a.last!.own!.y, aSeenByB.z - a.last!.own!.z);
   assert.ok(dist < 10, `B's view of A matches the server within one snapshot (${dist.toFixed(1)} m)`);
   // Timer jitter means the server sometimes steps a tick with no new input; the

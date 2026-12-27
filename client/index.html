@@ -4,28 +4,37 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <title>Holding Pattern</title>
-    <meta name="claude:search" content="A prototype of a low-poly 3D arcade dogfight game. You steer a small propeller plane over an island with a thumb stick or the mouse, boost, and fly through a loop of rings against the clock while practice planes circle. It is an early flight test for a multiplayer plane game meant to run inside Discord." />
+    <meta name="claude:search" content="A prototype of a low-poly 3D arcade dogfight game. You steer a small propeller plane over an island with a thumb stick or the mouse, and shoot down other planes or practice bots to score. It is an early flight test for a multiplayer plane game meant to run inside Discord." />
   </head>
   <body>
     <canvas id="game"></canvas>
     <div id="hud">
       <div id="stats"></div>
+      <div id="health"><div id="health-fill"></div></div>
       <div id="boost"><div id="boost-fill"></div></div>
       <div id="status"></div>
+      <div id="scoreboard"></div>
+      <div id="killfeed"></div>
       <div id="rings"></div>
       <div id="fps"></div>
       <button id="btn-settings" type="button">Steering</button>
     </div>
+    <div id="vignette"></div>
+    <div id="tags"></div>
     <div id="markers"></div>
+    <div id="crosshair"></div>
+    <div id="lead"></div>
+    <div id="death"></div>
     <div id="stick"><div id="stick-knob"></div></div>
     <div id="buttons">
       <button id="btn-turn" type="button">180°</button>
       <button id="btn-boost" type="button">BOOST</button>
+      <button id="btn-fire" type="button">FIRE</button>
     </div>
     <div id="help">
-      <p><b>Phone:</b> drag on the left half to steer, hold BOOST, tap 180° to turn around.</p>
-      <p><b>Desktop:</b> point the mouse where to fly, or W A S D. Shift boosts, E turns around.</p>
-      <p>Fly through the yellow rings in order.</p>
+      <p><b>Phone:</b> drag on the left half to steer, hold FIRE to shoot, hold BOOST, tap 180° to turn around.</p>
+      <p><b>Desktop:</b> point the mouse where to fly, or W A S D. Click or Space fires, Shift boosts, E turns around.</p>
+      <p>Aim at the small circle in front of an enemy to hit it. Get shot down and you're back in 3 seconds.</p>
       <label class="setting">Steering <span id="sens-label"></span>
         <input id="sens" type="range" min="0.4" max="1.5" step="0.05" value="0.8" />
       </label>

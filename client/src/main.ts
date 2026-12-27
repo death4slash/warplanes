@@ -1,24 +1,20 @@
 // Holding Pattern prototype.
-// Steps 1-2: one plane you can steer over a low-poly island, a ring run, Discord login.
-// Steps 4-5: online play. When a game server is reachable, the server flies every plane;
-// this page predicts your own plane and smooths the others. Otherwise it falls back to
-// practice mode with local bots.
+// The shared World (flight, bullets, health) runs on the game server when one is
+// reachable, and in this page for practice when not. Online, this page predicts
+// your own plane and smooths everyone else; the server decides every hit.
 import "./style.css";
 import * as THREE from "three";
-import {
-  createPlane, stepPlane, steerToward, forwardVector, terrainHeight,
-  type FlightInput, type PlaneState,
-} from "../../shared/flight.ts";
-import { MAX_PLAYERS, TICK_RATE } from "../../shared/protocol.ts";
+import { forwardVector, type PlaneState } from "../../shared/flight.ts";
+import { COMBAT, World, setSimSeed, type ShipInput } from "../../shared/sim.ts";
+import { MAX_PLAYERS, TICK_RATE, type OwnStatus } from "../../shared/protocol.ts";
 import { Controls } from "./controls";
-import { buildClouds, buildPlane, buildRings, buildTerrain, buildWater, ringPositions, RING_RADIUS } from "./world";
+import { buildClouds, buildPlane, buildScenery, buildTerrain, buildWater, Explosions, Tracers } from "./world";
 import { connectDiscord, inDiscord } from "./discord";
 import { NetGame, socketUrl } from "./net";
 
-const PRACTICE_DT = 1 / 60;
-const NET_DT = 1 / TICK_RATE;
-const BOT_COUNT = 5;
+const DT = 1 / TICK_RATE; // same step as the server, so prediction lines up
 const BOT_COLOR = 0x5a6f8c;
+const MY_COLOR = 0xe8833a;
 
 // ---------- renderer, scaled down on phones (see the performance budget) ----------
 const canvas = document.getElementById("game") as HTMLCanvasElement;
@@ -45,118 +41,175 @@ const camera = new THREE.PerspectiveCamera(70, 1, 1, 3200);
 applySize();
 window.addEventListener("resize", applySize);
 
-scene.add(buildTerrain(), buildWater(), buildClouds());
-const ringPts = ringPositions();
-const rings = buildRings(ringPts);
-rings.forEach((r) => scene.add(r));
+scene.add(buildTerrain(), buildWater(), buildClouds(), buildScenery());
+const tracers = new Tracers();
+const explosions = new Explosions();
+scene.add(tracers.mesh, explosions.group);
 
-// ---------- planes ----------
-interface Mesh3D { group: THREE.Group; prop: THREE.Mesh }
+// ---------- practice world (runs in this page when there's no game server) ----------
+setSimSeed(Date.now());
+const practice = new World();
+const practiceMe = practice.addPilot("You", MY_COLOR, false);
+for (let i = 0; i < 3; i++) { const b = practice.addPilot("", BOT_COLOR, true); b.name = `Bot ${b.id}`; }
+
+let net: NetGame | null = null;
+const myId = () => (net ? net.id : practiceMe.id);
+
+// ---------- one view of the game, whichever mode ----------
+interface PlaneView {
+  id: number; name: string; color: number; bot: boolean;
+  x: number; y: number; z: number; yaw: number; pitch: number; roll: number; speed: number;
+  health: number; alive: boolean; shield: boolean; firing: boolean;
+}
+interface ScoreRow { id: number; name: string; kills: number; deaths: number; bot: boolean }
+
+function ownState(): PlaneState { return net?.predicted ?? practiceMe.state; }
+function ownStatus(): OwnStatus {
+  if (net) return net.status;
+  const p = practiceMe;
+  return { health: p.health, alive: p.alive, shield: p.shield > 0, firing: p.firing, respawnIn: Math.max(0, p.respawnIn) };
+}
+function others(now: number): PlaneView[] {
+  if (net) {
+    return net.remotePlanes(now).map((r) => {
+      const info = net!.roster.find((p) => p.id === r.id);
+      return { ...r, name: info?.name ?? "", color: info?.color ?? BOT_COLOR, bot: info?.bot ?? true };
+    });
+  }
+  return [...practice.pilots.values()].filter((p) => p.id !== practiceMe.id).map((p) => ({
+    id: p.id, name: p.name, color: p.color, bot: p.bot, ...p.state,
+    health: p.health, alive: p.alive, shield: p.shield > 0, firing: p.firing,
+  }));
+}
+function scores(): ScoreRow[] {
+  if (net) return net.roster;
+  return [...practice.pilots.values()].map((p) => ({ id: p.id, name: p.name, kills: p.kills, deaths: p.deaths, bot: p.bot }));
+}
+const nameOf = (id: number) => (id === myId() ? "You" : scores().find((p) => p.id === id)?.name ?? "someone");
+
+// ---------- plane meshes ----------
+interface Mesh3D { group: THREE.Group; prop: THREE.Mesh; color: number }
 function addPlaneMesh(body: number, trim: number): Mesh3D {
   const m = buildPlane(body, trim);
   scene.add(m.group);
-  return m;
+  return { ...m, color: body };
 }
 function placeMesh(m: Mesh3D, x: number, y: number, z: number, s: { yaw: number; pitch: number; roll: number }, dt: number) {
   m.group.position.set(x, y, z);
   m.group.rotation.set(s.pitch, s.yaw, s.roll, "YXZ");
   m.prop.rotation.z += dt * 40;
 }
+const myMesh = addPlaneMesh(MY_COLOR, 0xf4ead5);
+const meshes = new Map<number, Mesh3D>();
+const wasAlive = new Map<number, boolean>();
+const fireTimers = new Map<number, number>();
+let myWasAlive = true;
+let myFireTimer = 0;
 
-let practiceState: PlaneState = createPlane(0, 160, 980, 0);
-const playerMesh = addPlaneMesh(0xe8833a, 0xf4ead5);
-
-// Practice bots (offline only)
-interface Bot { state: PlaneState; mesh: Mesh3D; target: THREE.Vector3 }
-const randomTarget = () => {
-  const a = Math.random() * Math.PI * 2, r = 200 + Math.random() * 700;
-  const x = Math.sin(a) * r, z = Math.cos(a) * r;
-  return new THREE.Vector3(x, Math.max(0, terrainHeight(x, z)) + 80 + Math.random() * 200, z);
-};
-const bots: Bot[] = [];
-for (let i = 0; i < BOT_COUNT; i++) {
-  const a = (i / BOT_COUNT) * Math.PI * 2;
-  bots.push({ state: createPlane(Math.sin(a) * 700, 220, Math.cos(a) * 700, a), mesh: addPlaneMesh(BOT_COLOR, 0xd94c4c), target: randomTarget() });
-}
-
-// Online planes, keyed by server id
-const remoteMeshes = new Map<number, Mesh3D>();
-let net: NetGame | null = null;
-
-/** The plane you're flying right now, whichever mode. */
-const me = (): PlaneState => net?.predicted ?? practiceState;
-
-// ---------- ring run ----------
-let nextRing = 0, lapStart = performance.now(), bestLap = Infinity;
-function updateRings() {
-  rings.forEach((r, i) => {
-    (r.material as THREE.MeshBasicMaterial).color.setHex(i === nextRing ? 0xffe14a : 0xffffff);
-    r.visible = i === nextRing || i === (nextRing + 1) % rings.length;
-  });
-}
-updateRings();
-const tmpPos = new THREE.Vector3();
-function checkRing() {
-  const p = me();
-  if (ringPts[nextRing].distanceTo(tmpPos.set(p.x, p.y, p.z)) < RING_RADIUS) {
-    nextRing = (nextRing + 1) % rings.length;
-    if (nextRing === 0) {
-      bestLap = Math.min(bestLap, (performance.now() - lapStart) / 1000);
-      lapStart = performance.now();
-    }
-    updateRings();
+function spawnTracers(key: number, firing: boolean, x: number, y: number, z: number, s: { yaw: number; pitch: number; speed: number }, dt: number) {
+  let t = (key === -1 ? myFireTimer : fireTimers.get(key) ?? 0) - dt;
+  if (!firing) t = 0;
+  while (firing && t <= 0) {
+    const [fx, fy, fz] = forwardVector(s);
+    const v = COMBAT.bulletSpeed + s.speed;
+    tracers.spawn(x + fx * 7, y + fy * 7, z + fz * 7, fx * v, fy * v, fz * v, COMBAT.bulletLife);
+    t += COMBAT.fireInterval;
   }
-}
-
-// ---------- screen-edge markers (next ring + other planes) ----------
-const markerLayer = document.getElementById("markers")!;
-const markers: HTMLDivElement[] = [];
-for (let i = 0; i < MAX_PLAYERS + 2; i++) {
-  const m = document.createElement("div");
-  m.className = i === 0 ? "marker ring" : "marker";
-  markerLayer.appendChild(m);
-  markers.push(m);
-}
-const tmp = new THREE.Vector3();
-function placeMarker(el: HTMLDivElement, x: number, y: number, z: number) {
-  tmp.set(x, y, z).project(camera);
-  const behind = tmp.z > 1;
-  let sx = tmp.x, sy = tmp.y;
-  if (behind) { sx = -sx; sy = -sy; }
-  if (!behind && Math.abs(sx) < 0.95 && Math.abs(sy) < 0.95) { el.style.display = "none"; return; }
-  const m = Math.max(Math.abs(sx), Math.abs(sy)) || 1;
-  sx = (sx / m) * 0.9; sy = (sy / m) * 0.9;
-  const px = (sx * 0.5 + 0.5) * window.innerWidth;
-  const py = (-sy * 0.5 + 0.5) * window.innerHeight;
-  el.style.display = "block";
-  el.style.transform = `translate(${px - 9}px, ${py - 8}px) rotate(${Math.atan2(sx, sy)}rad)`;
+  if (key === -1) myFireTimer = t; else fireTimers.set(key, t);
 }
 
 // ---------- HUD ----------
-const statsEl = document.getElementById("stats")!;
-const boostFill = document.getElementById("boost-fill")!;
-const statusEl = document.getElementById("status")!;
-const ringsEl = document.getElementById("rings")!;
-const fpsEl = document.getElementById("fps")!;
+const $ = (id: string) => document.getElementById(id)!;
+const statsEl = $("stats"), boostFill = $("boost-fill"), healthFill = $("health-fill"), statusEl = $("status");
+const fpsEl = $("fps"), scoreEl = $("scoreboard"), feedEl = $("killfeed"), deathEl = $("death");
+const crosshair = $("crosshair"), leadEl = $("lead"), vignette = $("vignette"), tagLayer = $("tags");
 let frames = 0, fpsTimer = performance.now(), lastBytes = 0, kbps = 0;
 let modeText = "Practice mode (no game server)";
+let lastKiller = "";
+const feed: { text: string; at: number }[] = [];
+let hitFlashUntil = 0, hurtFlashUntil = 0;
 
-function updateHud() {
-  const s = me();
+function onHit(by: number, target: number) {
+  const now = performance.now();
+  if (by === myId()) hitFlashUntil = now + 120;
+  if (target === myId()) hurtFlashUntil = now + 250;
+}
+function onKill(killer: number, victim: number, cause: "shot" | "crash") {
+  const v = nameOf(victim);
+  const text = cause === "crash" && killer < 0 ? `${v} crashed` : `${nameOf(killer)} shot down ${v}`;
+  feed.push({ text, at: performance.now() });
+  if (feed.length > 4) feed.shift();
+  if (victim === myId()) lastKiller = cause === "crash" && killer < 0 ? "the ground" : nameOf(killer);
+}
+
+const markerLayer = $("markers");
+const markers: HTMLDivElement[] = [];
+const tags: HTMLDivElement[] = [];
+for (let i = 0; i < MAX_PLAYERS + 2; i++) {
+  const m = document.createElement("div");
+  m.className = "marker";
+  markerLayer.appendChild(m);
+  markers.push(m);
+  const t = document.createElement("div");
+  t.className = "tag";
+  t.innerHTML = "<span></span><i><b></b></i>";
+  tagLayer.appendChild(t);
+  tags.push(t);
+}
+const tmp = new THREE.Vector3();
+function project(x: number, y: number, z: number) {
+  tmp.set(x, y, z).project(camera);
+  return { sx: (tmp.x * 0.5 + 0.5) * window.innerWidth, sy: (-tmp.y * 0.5 + 0.5) * window.innerHeight, behind: tmp.z > 1, nx: tmp.x, ny: tmp.y };
+}
+function placeMarker(el: HTMLDivElement, x: number, y: number, z: number) {
+  const p = project(x, y, z);
+  let sx = p.nx, sy = p.ny;
+  if (p.behind) { sx = -sx; sy = -sy; }
+  if (!p.behind && Math.abs(sx) < 0.95 && Math.abs(sy) < 0.95) { el.style.display = "none"; return; }
+  const m = Math.max(Math.abs(sx), Math.abs(sy)) || 1;
+  sx = (sx / m) * 0.9; sy = (sy / m) * 0.9;
+  el.style.display = "block";
+  el.style.transform = `translate(${(sx * 0.5 + 0.5) * window.innerWidth - 9}px, ${(-sy * 0.5 + 0.5) * window.innerHeight - 8}px) rotate(${Math.atan2(sx, sy)}rad)`;
+}
+const show = (el: HTMLElement, x: number, y: number) => { el.style.display = "block"; el.style.left = `${x}px`; el.style.top = `${y}px`; };
+
+let scoreTimer = 0;
+function updateHud(now: number, dt: number) {
+  const s = ownState(), st = ownStatus();
   statsEl.textContent = `${Math.round(s.speed * 3.6)} km/h · ${Math.round(s.y)} m`;
   boostFill.style.width = `${Math.round(s.boostMeter * 100)}%`;
-  const lapTime = (((paused ? pausedAt : performance.now()) - lapStart) / 1000).toFixed(1);
-  ringsEl.textContent = `Ring ${nextRing + 1}/${rings.length} · ${lapTime}s` + (isFinite(bestLap) ? ` · best ${bestLap.toFixed(1)}s` : "");
+  healthFill.style.width = `${Math.round(st.health)}%`;
+  healthFill.style.background = st.health > 50 ? "#5fd15a" : st.health > 25 ? "#ffb43a" : "#ff4a4a";
   controls.setQuickTurnReady(s.quickTurnCooldown === 0);
+  statusEl.textContent = modeText;
+
+  deathEl.style.display = st.alive ? "none" : "block";
+  if (!st.alive) deathEl.textContent = `Shot down by ${lastKiller || "someone"} · back in ${st.respawnIn.toFixed(1)}s`;
+  vignette.style.opacity = now < hurtFlashUntil ? "1" : "0";
+  crosshair.classList.toggle("hit", now < hitFlashUntil);
+
+  while (feed.length && now - feed[0].at > 6000) feed.shift();
+  feedEl.innerHTML = feed.map((f) => `<div>${escapeHtml(f.text)}</div>`).join("");
+
+  scoreTimer -= dt;
+  if (scoreTimer <= 0) {
+    scoreTimer = 0.5;
+    const rows = [...scores()].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths).slice(0, 6);
+    scoreEl.innerHTML = rows
+      .map((r) => `<div class="${r.id === myId() ? "me" : ""}">${escapeHtml(r.id === myId() ? "You" : r.name)} · ${r.kills}/${r.deaths}</div>`)
+      .join("");
+  }
+
   frames++;
-  const now = performance.now();
   if (now - fpsTimer > 1000) {
     if (net) { kbps = (net.bytesIn - lastBytes) / 1024 / ((now - fpsTimer) / 1000); lastBytes = net.bytesIn; }
     fpsEl.textContent = `${frames} fps · ${Math.round(renderScale * 100)}% res` + (net ? ` · ${kbps.toFixed(1)} KB/s` : "");
     frames = 0;
     fpsTimer = now;
   }
-  statusEl.textContent = modeText;
+}
+function escapeHtml(t: string) {
+  return t.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 }
 
 // ---------- connecting: Discord login, then the game server ----------
@@ -196,17 +249,16 @@ async function goOnline() {
     modeText = `Online as ${name} · room ${room.slice(0, 12)} · ${humans} pilot${humans === 1 ? "" : "s"}`;
   };
   n.onRoster = describe;
+  n.onHit = (m) => onHit(m.by, m.target);
+  n.onKill = (m) => onKill(m.killer, m.victim, m.cause);
   let closed = false;
   n.onClose = (reason) => {
     closed = true;
     const wasOnline = net === n;
     if (wasOnline) {
-      // lost the server: keep flying offline from where you were
-      practiceState = { ...n.predicted! };
       net = null;
-      remoteMeshes.forEach((m) => scene.remove(m.group));
-      remoteMeshes.clear();
-      bots.forEach((b) => (b.mesh.group.visible = true));
+      meshes.forEach((m) => scene.remove(m.group));
+      meshes.clear();
     }
     modeText = wasOnline ? `Practice mode (lost the server: ${reason})` : n.id > 0 ? `Practice mode (${reason})` : "Practice mode (no game server)";
   };
@@ -218,7 +270,8 @@ async function goOnline() {
     if (n.predicted && n.id > 0) {
       net = n;
       acc = 0;
-      bots.forEach((b) => (b.mesh.group.visible = false));
+      meshes.forEach((m) => scene.remove(m.group));
+      meshes.clear();
       describe();
     } else if (performance.now() - started < 8000) {
       setTimeout(waitForFirst, 50);
@@ -232,11 +285,10 @@ goOnline();
 
 // ---------- help overlay + steering settings ----------
 let paused = true;
-let pausedAt = performance.now();
-const helpEl = document.getElementById("help")!;
-const sensEl = document.getElementById("sens") as HTMLInputElement;
-const sensLabel = document.getElementById("sens-label")!;
-const invertEl = document.getElementById("invert") as HTMLInputElement;
+const helpEl = $("help");
+const sensEl = $("sens") as HTMLInputElement;
+const sensLabel = $("sens-label");
+const invertEl = $("invert") as HTMLInputElement;
 try {
   const saved = JSON.parse(localStorage.getItem("hp-steering") ?? "null");
   if (saved && typeof saved.sensitivity === "number") controls.settings.sensitivity = saved.sensitivity;
@@ -254,85 +306,97 @@ function saveSettings() {
 saveSettings();
 sensEl.addEventListener("input", saveSettings);
 invertEl.addEventListener("change", saveSettings);
-document.getElementById("help-close")!.addEventListener("click", () => {
-  helpEl.style.display = "none";
-  paused = false;
-  lapStart += performance.now() - pausedAt; // don't count time spent in settings
-});
-document.getElementById("btn-settings")!.addEventListener("click", () => {
-  helpEl.style.display = "block";
-  paused = true;
-  pausedAt = performance.now();
-});
+$("help-close").addEventListener("click", () => { helpEl.style.display = "none"; paused = false; });
+$("btn-settings").addEventListener("click", () => { helpEl.style.display = "block"; paused = true; });
 
 // ---------- loop ----------
-const camPos = new THREE.Vector3(practiceState.x, practiceState.y + 6, practiceState.z + 20);
+const camPos = new THREE.Vector3(practiceMe.state.x, practiceMe.state.y + 6, practiceMe.state.z + 20);
 camera.position.copy(camPos);
 const lookAt = new THREE.Vector3();
 let last = performance.now(), acc = 0;
 // Online, the plane keeps flying on the server while the menu is open, so send a level stick
-const LEVEL: FlightInput = { turn: 0, pitch: 0, boost: false, quickTurn: false };
+const LEVEL: ShipInput = { turn: 0, pitch: 0, boost: false, quickTurn: false, fire: false };
 
 function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   const input = paused ? LEVEL : controls.read();
   let first = true;
-  const once = () => { const i = first ? input : { ...input, quickTurn: false }; first = false; return i; };
+  const once = (): ShipInput => { const i = first ? input : { ...input, quickTurn: false }; first = false; return i; };
 
-  if (net) {
-    // Online: 30 Hz ticks, same rate as the server, so predictions line up
+  if (net || !paused) {
     acc += dt;
-    while (acc >= NET_DT) { net.tick(once()); acc -= NET_DT; }
-    net.decayCorrection(dt);
-  } else if (!paused) {
-    acc += dt;
-    while (acc >= PRACTICE_DT) {
-      stepPlane(practiceState, once(), PRACTICE_DT);
-      for (const b of bots) {
-        if (b.target.distanceTo(tmpPos.set(b.state.x, b.state.y, b.state.z)) < 60) b.target = randomTarget();
-        stepPlane(b.state, steerToward(b.state, b.target.x, b.target.y, b.target.z), PRACTICE_DT);
+    while (acc >= DT) {
+      if (net) {
+        net.tick(once());
+      } else {
+        practice.step(DT, new Map([[practiceMe.id, once()]]));
+        for (const e of practice.events) {
+          if (e.type === "hit") onHit(e.shooter, e.target);
+          else if (e.type === "kill") onKill(e.killer, e.victim, e.cause);
+        }
+        practice.events.length = 0;
       }
-      acc -= PRACTICE_DT;
+      acc -= DT;
     }
   }
-  if (!paused) checkRing();
+  if (net) net.decayCorrection(dt);
 
-  // Own plane: online, draw the prediction plus a fading correction, nudged forward
-  // by the time since the last tick so it moves smoothly between 30 Hz steps
-  const s = me();
+  // Own plane, nudged forward by the time since the last tick so it moves smoothly between steps
+  const s = ownState(), st = ownStatus();
   const [fx, fy, fz] = forwardVector(s);
-  let px = s.x, py = s.y, pz = s.z;
-  if (net) {
-    const ahead = s.speed * acc;
-    px += net.correction.x + fx * ahead;
-    py += net.correction.y + fy * ahead;
-    pz += net.correction.z + fz * ahead;
-  }
-  placeMesh(playerMesh, px, py, pz, s, dt);
+  const ahead = st.alive ? s.speed * acc : 0;
+  let px = s.x + fx * ahead, py = s.y + fy * ahead, pz = s.z + fz * ahead;
+  if (net) { px += net.correction.x; py += net.correction.y; pz += net.correction.z; }
+  placeMesh(myMesh, px, py, pz, s, dt);
+  myMesh.group.visible = st.alive && !(st.shield && Math.floor(now / 120) % 2 === 0);
+  if (myWasAlive && !st.alive) explosions.boom(px, py, pz);
+  myWasAlive = st.alive;
+  spawnTracers(-1, input.fire && st.alive && !paused, px, py, pz, s, dt);
 
-  let markerIndex = 1;
-  if (net) {
-    const seen = new Set<number>();
-    for (const r of net.remotePlanes(now)) {
-      seen.add(r.id);
-      let m = remoteMeshes.get(r.id);
-      if (!m) {
-        const info = net.roster.find((p) => p.id === r.id);
-        m = addPlaneMesh(info && !info.bot ? info.color : BOT_COLOR, info?.bot ? 0xd94c4c : 0xf4ead5);
-        remoteMeshes.set(r.id, m);
-      }
-      placeMesh(m, r.x, r.y, r.z, r, dt);
-      if (markerIndex < markers.length) placeMarker(markers[markerIndex++], r.x, r.y, r.z);
+  // Everyone else
+  const list = others(now);
+  const seen = new Set<number>();
+  let markerIndex = 0, tagIndex = 0;
+  let lead: { x: number; y: number; z: number; d: number } | null = null;
+  for (const o of list) {
+    seen.add(o.id);
+    let m = meshes.get(o.id);
+    if (m && m.color !== o.color) { scene.remove(m.group); m = undefined; }
+    if (!m) { m = addPlaneMesh(o.color, o.bot ? 0xd94c4c : 0xf4ead5); meshes.set(o.id, m); }
+    placeMesh(m, o.x, o.y, o.z, o, dt);
+    m.group.visible = o.alive && !(o.shield && Math.floor(now / 120) % 2 === 0);
+    if (wasAlive.get(o.id) && !o.alive) explosions.boom(o.x, o.y, o.z);
+    wasAlive.set(o.id, o.alive);
+    spawnTracers(o.id, o.firing && o.alive, o.x, o.y, o.z, o, dt);
+    if (!o.alive) continue;
+
+    const dx = o.x - px, dy = o.y - py, dz = o.z - pz;
+    const d = Math.hypot(dx, dy, dz);
+    if (markerIndex < markers.length) placeMarker(markers[markerIndex++], o.x, o.y, o.z);
+
+    // name tag and health bar for nearby planes on screen
+    const p = project(o.x, o.y + 6, o.z);
+    if (d < 800 && !p.behind && tagIndex < tags.length) {
+      const t = tags[tagIndex++];
+      show(t, p.sx, p.sy);
+      (t.firstChild as HTMLElement).textContent = o.name;
+      ((t.lastChild as HTMLElement).firstChild as HTMLElement).style.width = `${o.health}%`;
     }
-    for (const [id, m] of remoteMeshes) if (!seen.has(id)) { scene.remove(m.group); remoteMeshes.delete(id); }
-  } else {
-    for (const b of bots) {
-      placeMesh(b.mesh, b.state.x, b.state.y, b.state.z, b.state, dt);
-      placeMarker(markers[markerIndex++], b.state.x, b.state.y, b.state.z);
+    // lead marker for the closest plane in front of you
+    const inFront = (dx * fx + dy * fy + dz * fz) / (d || 1) > 0.6;
+    if (st.alive && !o.shield && inFront && d < 700 && (!lead || d < lead.d)) {
+      const tof = d / (COMBAT.bulletSpeed + s.speed);
+      const [ox, oy, oz] = forwardVector(o);
+      lead = { x: o.x + ox * o.speed * tof, y: o.y + oy * o.speed * tof, z: o.z + oz * o.speed * tof, d };
     }
   }
+  for (const [id, m] of meshes) if (!seen.has(id)) { scene.remove(m.group); meshes.delete(id); wasAlive.delete(id); fireTimers.delete(id); }
   for (let i = markerIndex; i < markers.length; i++) markers[i].style.display = "none";
+  for (let i = tagIndex; i < tags.length; i++) tags[i].style.display = "none";
+
+  tracers.update(dt);
+  explosions.update(dt);
 
   // Chase camera
   const want = new THREE.Vector3(px - fx * 20, py - fy * 20 + 6, pz - fz * 20);
@@ -340,10 +404,18 @@ function frame(now: number) {
   camera.position.copy(camPos);
   lookAt.set(px + fx * 25, py + fy * 25 + 2, pz + fz * 25);
   camera.lookAt(lookAt);
-  placeMarker(markers[0], ringPts[nextRing].x, ringPts[nextRing].y, ringPts[nextRing].z);
+  camera.updateMatrixWorld();
+
+  // Crosshair where your guns point; lead circle where to aim at the nearest enemy
+  if (st.alive) {
+    const c = project(px + fx * 300, py + fy * 300, pz + fz * 300);
+    show(crosshair, c.sx, c.sy);
+  } else crosshair.style.display = "none";
+  if (lead) { const l = project(lead.x, lead.y, lead.z); if (!l.behind) show(leadEl, l.sx, l.sy); else leadEl.style.display = "none"; }
+  else leadEl.style.display = "none";
 
   renderer.render(scene, camera);
-  updateHud();
+  updateHud(now, dt);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

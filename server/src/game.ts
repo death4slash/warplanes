@@ -1,7 +1,8 @@
-// Game rooms: one per Discord launch (instanceId). The server runs the flight
-// for every plane; browsers only send inputs and draw what they're told.
+// Game rooms: one per Discord launch (instanceId). Each room runs a shared
+// World (flight, bullets, health); browsers only send inputs and draw what
+// they're told, so the server decides every hit.
 import type { WebSocket } from "ws";
-import { createPlane, steerToward, stepPlane, terrainHeight, WORLD, type FlightInput, type PlaneState } from "../../shared/flight.ts";
+import { World, IDLE_INPUT, type Pilot, type ShipInput } from "../../shared/sim.ts";
 import {
   decodeInput, encodeSnapshot, MAX_PLAYERS, MIN_PLANES, PLANE_COLORS, seqNewer, TICK_RATE,
   type RosterMsg, type ServerJson,
@@ -9,37 +10,20 @@ import {
 
 const DT = 1 / TICK_RATE;
 const MAX_QUEUED_INPUTS = 4; // drop old inputs if a client runs fast, to keep latency low
-const IDLE: FlightInput = { turn: 0, pitch: 0, boost: false, quickTurn: false };
+const BOT_COLOR = 0x5a6f8c;
 
-interface Pilot {
-  id: number;
-  name: string;
-  color: number;
-  state: PlaneState;
-  socket: WebSocket | null; // null for bots
-  queue: { seq: number; input: FlightInput }[];
-  lastInput: FlightInput;
+interface Client {
+  pilot: Pilot;
+  socket: WebSocket;
+  queue: { seq: number; input: ShipInput }[];
+  lastInput: ShipInput;
   ackSeq: number;
   lastSeq: number | null;
-  target?: { x: number; y: number; z: number };
-}
-
-function spawnState(): PlaneState {
-  const a = Math.random() * Math.PI * 2;
-  const r = WORLD.islandRadius + 50;
-  // spawn on the edge, facing the centre
-  return createPlane(Math.sin(a) * r, 180 + Math.random() * 60, Math.cos(a) * r, a);
-}
-
-function botTarget() {
-  const a = Math.random() * Math.PI * 2, r = 200 + Math.random() * 700;
-  const x = Math.sin(a) * r, z = Math.cos(a) * r;
-  return { x, y: Math.max(0, terrainHeight(x, z)) + 80 + Math.random() * 200, z };
 }
 
 export class Room {
-  private pilots = new Map<number, Pilot>();
-  private tick = 0;
+  private world = new World();
+  private clients = new Map<number, Client>();
   private timer: NodeJS.Timeout;
   bytesSent = 0;
 
@@ -56,33 +40,29 @@ export class Room {
     this.fillBots();
   }
 
-  get humanCount() { return [...this.pilots.values()].filter((p) => p.socket).length; }
+  get humanCount() { return this.clients.size; }
 
-  private nextId(): number {
-    for (let i = 1; i < 127; i++) if (!this.pilots.has(i)) return i;
-    throw new Error("room ids exhausted");
-  }
-
-  private usedColor(c: number) { return [...this.pilots.values()].some((p) => p.color === c); }
-
-  join(socket: WebSocket, name: string): Pilot | null {
+  join(socket: WebSocket, name: string): Client | null {
     if (this.humanCount >= MAX_PLAYERS) return null;
     // a real player replaces a bot
-    const bot = [...this.pilots.values()].find((p) => !p.socket);
-    if (bot) this.pilots.delete(bot.id);
-    const id = this.nextId();
-    const color = PLANE_COLORS.find((c) => !this.usedColor(c)) ?? PLANE_COLORS[id % PLANE_COLORS.length];
-    const pilot: Pilot = { id, name: name.slice(0, 32) || `Pilot ${id}`, color, state: spawnState(), socket, queue: [], lastInput: IDLE, ackSeq: 0, lastSeq: null };
-    this.pilots.set(id, pilot);
+    const bot = [...this.world.pilots.values()].find((p) => p.bot);
+    if (bot) this.world.removePilot(bot.id);
+    const used = new Set([...this.world.pilots.values()].map((p) => p.color));
+    const color = PLANE_COLORS.find((c) => !used.has(c)) ?? PLANE_COLORS[this.clients.size % PLANE_COLORS.length];
+    const pilot = this.world.addPilot(name.slice(0, 32), color, false);
+    if (!pilot.name) pilot.name = `Pilot ${pilot.id}`;
+    const client: Client = { pilot, socket, queue: [], lastInput: IDLE_INPUT, ackSeq: 0, lastSeq: null };
+    this.clients.set(pilot.id, client);
     this.fillBots();
-    this.sendJson(socket, { t: "welcome", id, room: this.id });
+    this.sendJson(socket, { t: "welcome", id: pilot.id, room: this.id });
     this.broadcastRoster();
-    return pilot;
+    return client;
   }
 
-  leave(pilot: Pilot) {
-    this.pilots.delete(pilot.id);
-    if (this.humanCount === 0) {
+  leave(client: Client) {
+    this.clients.delete(client.pilot.id);
+    this.world.removePilot(client.pilot.id);
+    if (this.clients.size === 0) {
       clearInterval(this.timer);
       this.onEmpty(this);
       return;
@@ -91,70 +71,79 @@ export class Room {
     this.broadcastRoster();
   }
 
-  onMessage(pilot: Pilot, data: Uint8Array) {
+  onMessage(client: Client, data: Uint8Array) {
     const msg = decodeInput(data);
     if (!msg) return;
-    if (pilot.lastSeq !== null && !seqNewer(msg.seq, pilot.lastSeq)) return; // old or repeated
-    pilot.lastSeq = msg.seq;
-    pilot.queue.push(msg);
-    while (pilot.queue.length > MAX_QUEUED_INPUTS) {
-      const dropped = pilot.queue.shift()!;
-      pilot.ackSeq = dropped.seq; // tell the client this one is done
+    if (client.lastSeq !== null && !seqNewer(msg.seq, client.lastSeq)) return; // old or repeated
+    client.lastSeq = msg.seq;
+    client.queue.push(msg);
+    while (client.queue.length > MAX_QUEUED_INPUTS) {
+      const dropped = client.queue.shift()!;
+      client.ackSeq = dropped.seq; // tell the client this one is done
     }
   }
 
   private fillBots() {
-    let planes = this.pilots.size;
-    while (planes < MIN_PLANES) {
-      const id = this.nextId();
-      const color = 0x5a6f8c;
-      this.pilots.set(id, { id, name: `Bot ${id}`, color, state: spawnState(), socket: null, queue: [], lastInput: IDLE, ackSeq: 0, lastSeq: null, target: botTarget() });
-      planes++;
+    while (this.world.pilots.size < MIN_PLANES) {
+      const p = this.world.addPilot("", BOT_COLOR, true);
+      p.name = `Bot ${p.id}`;
     }
   }
 
   private step() {
-    this.tick++;
-    for (const p of this.pilots.values()) {
-      if (p.socket) {
-        const next = p.queue.shift();
-        let input: FlightInput;
-        if (next) {
-          input = next.input;
-          p.ackSeq = next.seq;
-          p.lastInput = { ...next.input, quickTurn: false };
-        } else {
-          input = p.lastInput; // no input arrived this tick: keep the last stick position
-        }
-        stepPlane(p.state, input, DT);
+    const inputs = new Map<number, ShipInput>();
+    for (const c of this.clients.values()) {
+      const next = c.queue.shift();
+      if (next) {
+        inputs.set(c.pilot.id, next.input);
+        c.ackSeq = next.seq;
+        c.lastInput = { ...next.input, quickTurn: false };
       } else {
-        const t = p.target!;
-        const s = p.state;
-        if (Math.hypot(t.x - s.x, t.y - s.y, t.z - s.z) < 60) p.target = botTarget();
-        stepPlane(s, steerToward(s, p.target!.x, p.target!.y, p.target!.z), DT);
+        inputs.set(c.pilot.id, c.lastInput); // no input arrived this tick: keep the last stick position
       }
     }
+    this.world.step(DT, inputs);
+
+    let rosterChanged = false;
+    for (const e of this.world.events) {
+      if (e.type === "hit") {
+        const msg: ServerJson = { t: "hit", by: e.shooter, target: e.target, health: e.health };
+        for (const id of new Set([e.shooter, e.target])) {
+          const c = this.clients.get(id);
+          if (c) this.sendJson(c.socket, msg);
+        }
+      } else if (e.type === "kill") {
+        const msg: ServerJson = { t: "kill", killer: e.killer, victim: e.victim, cause: e.cause };
+        for (const c of this.clients.values()) this.sendJson(c.socket, msg);
+        rosterChanged = true;
+      }
+    }
+    this.world.events.length = 0;
+    if (rosterChanged) this.broadcastRoster();
+
     // 30 Hz sim, 20 Hz snapshots: send on 2 of every 3 ticks
-    if (this.tick % 3 !== 0) this.sendSnapshots();
+    if (this.world.tick % 3 !== 0) this.sendSnapshots();
   }
 
   private sendSnapshots() {
-    const all = [...this.pilots.values()];
-    for (const p of all) {
-      if (!p.socket || p.socket.readyState !== p.socket.OPEN) continue;
-      const others = all.filter((o) => o.id !== p.id).map((o) => ({ id: o.id, s: o.state }));
-      const buf = encodeSnapshot(this.tick, p.ackSeq, p.state, others);
+    const all = [...this.world.pilots.values()];
+    const status = (p: Pilot) => ({ health: p.health, alive: p.alive, shield: p.shield > 0, firing: p.firing });
+    for (const c of this.clients.values()) {
+      if (c.socket.readyState !== c.socket.OPEN) continue;
+      const me = c.pilot;
+      const others = all.filter((o) => o.id !== me.id).map((o) => ({ id: o.id, s: o.state, st: status(o) }));
+      const buf = encodeSnapshot(this.world.tick, c.ackSeq, { s: me.state, st: { ...status(me), respawnIn: Math.max(0, me.respawnIn) } }, others);
       this.bytesSent += buf.byteLength;
-      p.socket.send(buf);
+      c.socket.send(buf);
     }
   }
 
   private broadcastRoster() {
     const msg: RosterMsg = {
       t: "roster",
-      players: [...this.pilots.values()].map((p) => ({ id: p.id, name: p.name, bot: !p.socket, color: p.color })),
+      players: [...this.world.pilots.values()].map((p) => ({ id: p.id, name: p.name, bot: p.bot, color: p.color, kills: p.kills, deaths: p.deaths })),
     };
-    for (const p of this.pilots.values()) if (p.socket) this.sendJson(p.socket, msg);
+    for (const c of this.clients.values()) this.sendJson(c.socket, msg);
   }
 
   private sendJson(socket: WebSocket, msg: ServerJson) {

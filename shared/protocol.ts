@@ -1,6 +1,7 @@
 // Wire format between browser and game server. Binary for the hot path
 // (inputs and snapshots), JSON for rare messages (join, roster).
-import { createPlane, WORLD, type FlightInput, type PlaneState } from "./flight.ts";
+import { createPlane, WORLD, type PlaneState } from "./flight.ts";
+import type { ShipInput } from "./sim.ts";
 
 export const TICK_RATE = 30; // server simulation steps per second
 export const SNAPSHOT_RATE = 20; // snapshots per second
@@ -13,23 +14,27 @@ export const MSG_SNAPSHOT = 2;
 // ---------- JSON messages ----------
 export interface JoinMsg { t: "join"; room: string; name: string }
 export interface WelcomeMsg { t: "welcome"; id: number; room: string }
-export interface RosterMsg { t: "roster"; players: { id: number; name: string; bot: boolean; color: number }[] }
+export interface RosterMsg { t: "roster"; players: { id: number; name: string; bot: boolean; color: number; kills: number; deaths: number }[] }
 export interface FullMsg { t: "full" }
-export type ServerJson = WelcomeMsg | RosterMsg | FullMsg;
+/** Sent to the shooter and the plane that was hit. */
+export interface HitMsg { t: "hit"; by: number; target: number; health: number }
+/** Sent to everyone in the room. killer is -1 for a crash with nobody to credit. */
+export interface KillMsg { t: "kill"; killer: number; victim: number; cause: "shot" | "crash" }
+export type ServerJson = WelcomeMsg | RosterMsg | FullMsg | HitMsg | KillMsg;
 
 // ---------- input: 6 bytes ----------
-export function encodeInput(seq: number, input: FlightInput): ArrayBuffer {
+export function encodeInput(seq: number, input: ShipInput): ArrayBuffer {
   const b = new ArrayBuffer(6);
   const v = new DataView(b);
   v.setUint8(0, MSG_INPUT);
   v.setUint16(1, seq & 0xffff);
   v.setInt8(3, Math.round(clamp1(input.turn) * 127));
   v.setInt8(4, Math.round(clamp1(input.pitch) * 127));
-  v.setUint8(5, (input.boost ? 1 : 0) | (input.quickTurn ? 2 : 0));
+  v.setUint8(5, (input.boost ? 1 : 0) | (input.quickTurn ? 2 : 0) | (input.fire ? 4 : 0));
   return b;
 }
 
-export function decodeInput(buf: ArrayBuffer | Uint8Array): { seq: number; input: FlightInput } | null {
+export function decodeInput(buf: ArrayBuffer | Uint8Array): { seq: number; input: ShipInput } | null {
   const v = view(buf);
   if (v.byteLength !== 6 || v.getUint8(0) !== MSG_INPUT) return null;
   const flags = v.getUint8(5);
@@ -40,29 +45,40 @@ export function decodeInput(buf: ArrayBuffer | Uint8Array): { seq: number; input
       pitch: v.getInt8(4) / 127,
       boost: (flags & 1) !== 0,
       quickTurn: (flags & 2) !== 0,
+      fire: (flags & 4) !== 0,
     },
   };
 }
 
 // ---------- snapshot ----------
 // Header 8 bytes: type u8, tick u32, ackSeq u16, count u8
-// Own plane, full precision: 13 x float32 = 52 bytes (needed to replay inputs exactly)
-// Other planes, 14 bytes each: id u8, x i16, y u16, z i16, yaw u16, pitch i16, roll i16, speed u8
+// Own plane, full precision: 13 x float32 = 52 bytes (needed to replay inputs exactly),
+//   then health u8, flags u8, respawn countdown in tenths u8
+// Other planes, 16 bytes each: id u8, x i16, y u16, z i16, yaw u16, pitch i16, roll i16, speed u8,
+//   health u8, flags u8
+// flags: 1 = alive, 2 = shielded, 4 = firing
 const OWN_FIELDS = [
   "x", "y", "z", "yaw", "pitch", "roll", "speed", "boostMeter",
   "quickTurnCooldown", "quickTurnLeft", "quickTurnDir", "turnCmd", "pitchCmd",
 ] as const;
-const OWN_BYTES = OWN_FIELDS.length * 4;
-const OTHER_BYTES = 14;
+const OWN_BYTES = OWN_FIELDS.length * 4 + 3;
+const OTHER_BYTES = 16;
+export const FLAG_ALIVE = 1, FLAG_SHIELD = 2, FLAG_FIRING = 4;
+
+/** What the snapshot carries about a plane besides its flight state. */
+export interface PlaneStatus { health: number; alive: boolean; shield: boolean; firing: boolean }
+export interface OwnStatus extends PlaneStatus { respawnIn: number }
+const flagsOf = (st: PlaneStatus) => (st.alive ? FLAG_ALIVE : 0) | (st.shield ? FLAG_SHIELD : 0) | (st.firing ? FLAG_FIRING : 0);
+const statusOf = (health: number, f: number): PlaneStatus => ({ health, alive: (f & FLAG_ALIVE) !== 0, shield: (f & FLAG_SHIELD) !== 0, firing: (f & FLAG_FIRING) !== 0 });
 const HALF = WORLD.size / 2 + 200; // position range +-1500 m
 const Y_MAX = 1000;
 const TAU = Math.PI * 2;
 
-export interface RemotePlane { id: number; x: number; y: number; z: number; yaw: number; pitch: number; roll: number; speed: number }
-export interface Snapshot { tick: number; ackSeq: number; own: PlaneState | null; others: RemotePlane[] }
+export interface RemotePlane extends PlaneStatus { id: number; x: number; y: number; z: number; yaw: number; pitch: number; roll: number; speed: number }
+export interface Snapshot { tick: number; ackSeq: number; own: PlaneState | null; ownStatus: OwnStatus | null; others: RemotePlane[] }
 
 export function encodeSnapshot(
-  tick: number, ackSeq: number, own: PlaneState | null, others: { id: number; s: PlaneState }[],
+  tick: number, ackSeq: number, own: { s: PlaneState; st: OwnStatus } | null, others: { id: number; s: PlaneState; st: PlaneStatus }[],
 ): ArrayBuffer {
   const b = new ArrayBuffer(8 + (own ? OWN_BYTES : 0) + others.length * OTHER_BYTES);
   const v = new DataView(b);
@@ -71,8 +87,14 @@ export function encodeSnapshot(
   v.setUint16(5, ackSeq & 0xffff);
   v.setUint8(7, others.length | (own ? 0x80 : 0));
   let o = 8;
-  if (own) for (const f of OWN_FIELDS) { v.setFloat32(o, own[f]); o += 4; }
-  for (const { id, s } of others) {
+  if (own) {
+    for (const f of OWN_FIELDS) { v.setFloat32(o, own.s[f]); o += 4; }
+    v.setUint8(o, Math.round(clamp(own.st.health, 0, 255)));
+    v.setUint8(o + 1, flagsOf(own.st));
+    v.setUint8(o + 2, Math.round(clamp(own.st.respawnIn * 10, 0, 255)));
+    o += 3;
+  }
+  for (const { id, s, st } of others) {
     v.setUint8(o, id);
     v.setInt16(o + 1, q16(s.x / HALF));
     v.setUint16(o + 3, Math.round(clamp(s.y / Y_MAX, 0, 1) * 65535));
@@ -81,6 +103,8 @@ export function encodeSnapshot(
     v.setInt16(o + 9, q16(s.pitch / Math.PI));
     v.setInt16(o + 11, q16(s.roll / Math.PI));
     v.setUint8(o + 13, Math.round(clamp(s.speed, 0, 255)));
+    v.setUint8(o + 14, Math.round(clamp(st.health, 0, 255)));
+    v.setUint8(o + 15, flagsOf(st));
     o += OTHER_BYTES;
   }
   return b;
@@ -95,9 +119,12 @@ export function decodeSnapshot(buf: ArrayBuffer | Uint8Array): Snapshot | null {
   if (v.byteLength !== 8 + (hasOwn ? OWN_BYTES : 0) + count * OTHER_BYTES) return null;
   let o = 8;
   let own: PlaneState | null = null;
+  let ownStatus: OwnStatus | null = null;
   if (hasOwn) {
     own = createPlane();
     for (const f of OWN_FIELDS) { own[f] = v.getFloat32(o); o += 4; }
+    ownStatus = { ...statusOf(v.getUint8(o), v.getUint8(o + 1)), respawnIn: v.getUint8(o + 2) / 10 };
+    o += 3;
   }
   const others: RemotePlane[] = [];
   for (let i = 0; i < count; i++) {
@@ -110,10 +137,11 @@ export function decodeSnapshot(buf: ArrayBuffer | Uint8Array): Snapshot | null {
       pitch: (v.getInt16(o + 9) / 32767) * Math.PI,
       roll: (v.getInt16(o + 11) / 32767) * Math.PI,
       speed: v.getUint8(o + 13),
+      ...statusOf(v.getUint8(o + 14), v.getUint8(o + 15)),
     });
     o += OTHER_BYTES;
   }
-  return { tick: v.getUint32(1), ackSeq: v.getUint16(5), own, others };
+  return { tick: v.getUint32(1), ackSeq: v.getUint16(5), own, ownStatus, others };
 }
 
 /** Is sequence number a newer than b, allowing for 16-bit wraparound? */

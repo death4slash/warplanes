@@ -104,3 +104,183 @@ export function buildPlane(body: number, trim: number): { group: THREE.Group; pr
   g.add(fuselage, nose, wing, wingTips, tail, fin, canopy, prop);
   return { group: g, prop };
 }
+
+// ---------- scenery: original low-poly props, all instanced (a few draw calls) ----------
+function seeded(seed: number) {
+  let s = seed;
+  return () => ((s = (s * 16807) % 2147483647) / 2147483647);
+}
+
+/** Trees, rocks, huts, a lighthouse, boats and rock arches. About 12 draw calls in all. */
+export function buildScenery(): THREE.Group {
+  const g = new THREE.Group();
+  const rnd = seeded(42);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3();
+  const up = new THREE.Euler();
+
+  // Trees: trunk + two-tier crown, on grassy ground between 6 and 115 m
+  const treeSpots: [number, number, number, number][] = [];
+  for (let tries = 0; treeSpots.length < 420 && tries < 6000; tries++) {
+    const a = rnd() * Math.PI * 2, r = Math.sqrt(rnd()) * WORLD.islandRadius;
+    const x = Math.sin(a) * r, z = Math.cos(a) * r, h = terrainHeight(x, z);
+    if (h < 6 || h > 115) continue;
+    // cluster into woods: skip most spots where a slow noise is low
+    if (Math.sin(x * 0.011) * Math.cos(z * 0.009) < -0.15 && rnd() < 0.85) continue;
+    treeSpots.push([x, h, z, 0.7 + rnd() * 0.8]);
+  }
+  const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.6, 0.9, 6, 5), flat(0x6b4a2f), treeSpots.length);
+  const crowns = new THREE.InstancedMesh(new THREE.ConeGeometry(5, 12, 6), flat(0x2f6b34), treeSpots.length);
+  const tops = new THREE.InstancedMesh(new THREE.ConeGeometry(3.6, 8, 6), flat(0x3d8442), treeSpots.length);
+  treeSpots.forEach(([x, h, z, s], i) => {
+    q.setFromEuler(up.set(0, rnd() * Math.PI, 0));
+    trunks.setMatrixAt(i, m.compose(p.set(x, h + 3 * s, z), q, sc.set(s, s, s)));
+    crowns.setMatrixAt(i, m.compose(p.set(x, h + 10 * s, z), q, sc.set(s, s, s)));
+    tops.setMatrixAt(i, m.compose(p.set(x, h + 16 * s, z), q, sc.set(s, s, s)));
+  });
+  g.add(trunks, crowns, tops);
+
+  // Rocks: scattered boulders on high ground and along the shore
+  const rockSpots: [number, number, number, number][] = [];
+  for (let tries = 0; rockSpots.length < 120 && tries < 4000; tries++) {
+    const a = rnd() * Math.PI * 2, r = Math.sqrt(rnd()) * (WORLD.islandRadius + 60);
+    const x = Math.sin(a) * r, z = Math.cos(a) * r, h = terrainHeight(x, z);
+    if (!((h > 110 && h < 175) || (h > -2 && h < 4))) continue;
+    rockSpots.push([x, h, z, 3 + rnd() * 7]);
+  }
+  const rocks = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1, 0), flat(0x7d776c), rockSpots.length);
+  rockSpots.forEach(([x, h, z, s], i) => {
+    q.setFromEuler(up.set(rnd() * 3, rnd() * 3, rnd() * 3));
+    rocks.setMatrixAt(i, m.compose(p.set(x, h + s * 0.3, z), q, sc.set(s, s * 0.7, s)));
+  });
+  g.add(rocks);
+
+  // A small fishing village: huts with red roofs near the south shore
+  const huts: [number, number, number, number][] = [];
+  for (let tries = 0; huts.length < 14 && tries < 3000; tries++) {
+    const a = Math.PI * (0.8 + rnd() * 0.4), r = 640 + rnd() * 160;
+    const x = Math.sin(a) * r, z = Math.cos(a) * r, h = terrainHeight(x, z);
+    if (h < 4 || h > 30) continue;
+    huts.push([x, h, z, rnd() * Math.PI]);
+  }
+  const walls = new THREE.InstancedMesh(new THREE.BoxGeometry(8, 5, 6), flat(0xe8dcc0), huts.length);
+  const roofs = new THREE.InstancedMesh(new THREE.ConeGeometry(6.5, 4, 4), flat(0xb5452f), huts.length);
+  huts.forEach(([x, h, z, rot], i) => {
+    q.setFromEuler(up.set(0, rot, 0));
+    walls.setMatrixAt(i, m.compose(p.set(x, h + 2.5, z), q, sc.set(1, 1, 1)));
+    q.setFromEuler(up.set(0, rot + Math.PI / 4, 0));
+    roofs.setMatrixAt(i, m.compose(p.set(x, h + 7, z), q, sc.set(1, 1, 1)));
+  });
+  g.add(walls, roofs);
+
+  // Lighthouse on the north-east point: a landmark to steer by
+  const lhA = Math.PI * 0.25, lhR = WORLD.islandRadius - 120;
+  const lx = Math.sin(lhA) * lhR, lz = Math.cos(lhA) * lhR, lh = Math.max(0, terrainHeight(lx, lz));
+  const tower = new THREE.Mesh(new THREE.CylinderGeometry(3, 4.5, 34, 8), flat(0xf4f1ea));
+  tower.position.set(lx, lh + 17, lz);
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.8, 6, 8), flat(0xc9402f));
+  band.position.set(lx, lh + 20, lz);
+  const lamp = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.6, 4, 8), new THREE.MeshBasicMaterial({ color: 0xffe9a8 }));
+  lamp.position.set(lx, lh + 36, lz);
+  const cap = new THREE.Mesh(new THREE.ConeGeometry(3.4, 4, 8), flat(0x2a2f36));
+  cap.position.set(lx, lh + 40, lz);
+  g.add(tower, band, lamp, cap);
+
+  // Boats drifting off the coast
+  const boatSpots = Array.from({ length: 7 }, () => {
+    const a = rnd() * Math.PI * 2, r = WORLD.islandRadius + 80 + rnd() * 220;
+    return [Math.sin(a) * r, Math.cos(a) * r, rnd() * Math.PI] as const;
+  });
+  const hulls = new THREE.InstancedMesh(new THREE.BoxGeometry(5, 2, 14), flat(0x7a4b2a), boatSpots.length);
+  const sails = new THREE.InstancedMesh(new THREE.ConeGeometry(4, 10, 3), flat(0xf7f3e8), boatSpots.length);
+  boatSpots.forEach(([x, z, rot], i) => {
+    q.setFromEuler(up.set(0, rot, 0));
+    hulls.setMatrixAt(i, m.compose(p.set(x, 1, z), q, sc.set(1, 1, 1)));
+    sails.setMatrixAt(i, m.compose(p.set(x, 7, z), q, sc.set(1, 1, 0.25)));
+  });
+  g.add(hulls, sails);
+
+  // Rock arches to fly through: half-rings standing on the ground
+  const archGeo = new THREE.TorusGeometry(34, 7, 5, 12, Math.PI);
+  const archMat = flat(0x8a7e6a);
+  for (const [a, r] of [[0.15, 420], [2.4, 300], [4.1, 520]] as const) {
+    const x = Math.sin(a) * r, z = Math.cos(a) * r, h = terrainHeight(x, z);
+    const arch = new THREE.Mesh(archGeo, archMat);
+    arch.position.set(x, Math.max(0, h) - 4, z);
+    arch.rotation.y = a + Math.PI / 2;
+    g.add(arch);
+  }
+  return g;
+}
+
+// ---------- tracers: one instanced mesh for every bullet on screen ----------
+export class Tracers {
+  readonly mesh: THREE.InstancedMesh;
+  private items: { p: THREE.Vector3; v: THREE.Vector3; life: number }[] = [];
+  private m = new THREE.Matrix4();
+  private q = new THREE.Quaternion();
+  private s = new THREE.Vector3(1, 1, 1);
+  private zAxis = new THREE.Vector3(0, 0, 1);
+  private dir = new THREE.Vector3();
+
+  constructor(private max = 240) {
+    const geo = new THREE.BoxGeometry(0.35, 0.35, 9);
+    this.mesh = new THREE.InstancedMesh(geo, new THREE.MeshBasicMaterial({ color: 0xffd36b }), max);
+    this.mesh.count = 0;
+    this.mesh.frustumCulled = false;
+  }
+
+  spawn(x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number) {
+    if (this.items.length >= this.max) this.items.shift();
+    this.items.push({ p: new THREE.Vector3(x, y, z), v: new THREE.Vector3(vx, vy, vz), life });
+  }
+
+  update(dt: number) {
+    this.items = this.items.filter((t) => (t.life -= dt) > 0);
+    this.items.forEach((t, i) => {
+      t.p.addScaledVector(t.v, dt);
+      this.q.setFromUnitVectors(this.zAxis, this.dir.copy(t.v).normalize());
+      this.mesh.setMatrixAt(i, this.m.compose(t.p, this.q, this.s));
+    });
+    this.mesh.count = this.items.length;
+    this.mesh.instanceMatrix.needsUpdate = true;
+  }
+}
+
+// ---------- explosions: a flash ball plus smoke puffs, pooled ----------
+export class Explosions {
+  readonly group = new THREE.Group();
+  private pool: { ball: THREE.Mesh; smoke: THREE.Mesh; t: number }[] = [];
+
+  constructor(size = 6) {
+    const ballGeo = new THREE.IcosahedronGeometry(1, 0);
+    for (let i = 0; i < size; i++) {
+      const ball = new THREE.Mesh(ballGeo, new THREE.MeshBasicMaterial({ color: 0xffa23a, transparent: true }));
+      const smoke = new THREE.Mesh(ballGeo, new THREE.MeshLambertMaterial({ color: 0x444444, transparent: true, flatShading: true }));
+      ball.visible = smoke.visible = false;
+      this.group.add(ball, smoke);
+      this.pool.push({ ball, smoke, t: 99 });
+    }
+  }
+
+  boom(x: number, y: number, z: number) {
+    const e = this.pool.reduce((a, b) => (b.t > a.t ? b : a));
+    e.t = 0;
+    e.ball.position.set(x, y, z);
+    e.smoke.position.set(x, y, z);
+    e.ball.visible = e.smoke.visible = true;
+  }
+
+  update(dt: number) {
+    for (const e of this.pool) {
+      if (e.t > 2) continue;
+      e.t += dt;
+      const f = e.t;
+      e.ball.scale.setScalar(4 + f * 30);
+      (e.ball.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 1 - f * 2.2);
+      e.smoke.scale.setScalar(6 + f * 16);
+      e.smoke.position.y += dt * 6;
+      (e.smoke.material as THREE.MeshLambertMaterial).opacity = Math.max(0, 0.7 - f * 0.35);
+      if (e.t > 2) e.ball.visible = e.smoke.visible = false;
+    }
+  }
+}

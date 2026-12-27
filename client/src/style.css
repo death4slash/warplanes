@@ -41,3 +41,20 @@ body.touch #buttons { display: flex; }
 .setting input[type=range] { display: block; width: 100%; height: 32px; margin-top: 4px; accent-color: #ffb43a; }
 .setting.check { display: flex; gap: 8px; align-items: center; }
 .setting.check input { width: 20px; height: 20px; accent-color: #ffb43a; }
+#health { width: 140px; height: 8px; margin-top: 6px; background: rgba(0,0,0,.35); border-radius: 4px; overflow: hidden; }
+#health-fill { height: 100%; width: 100%; background: #5fd15a; transition: width .15s; }
+#scoreboard { margin-top: 10px; font-size: 12px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+#scoreboard .me { color: #ffd36b; font-weight: 700; }
+#killfeed { position: absolute; top: calc(62px + var(--sat)); right: calc(12px + var(--sar)); text-align: right; font-size: 13px; line-height: 1.6; }
+#crosshair { position: fixed; width: 26px; height: 26px; margin: -13px 0 0 -13px; border: 2px solid rgba(255,255,255,.85); border-radius: 50%; pointer-events: none; display: none; }
+#crosshair::after { content: ""; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px; background: #fff; border-radius: 50%; }
+#crosshair.hit { border-color: #ff4a4a; transform: scale(1.25); }
+#lead { position: fixed; width: 14px; height: 14px; margin: -7px 0 0 -7px; border: 2px solid #ff5a5a; border-radius: 50%; pointer-events: none; display: none; }
+#tags { position: fixed; inset: 0; pointer-events: none; }
+.tag { position: absolute; transform: translate(-50%, -100%); color: #fff; font-size: 11px; text-align: center; text-shadow: 0 1px 2px rgba(0,0,0,.7); white-space: nowrap; display: none; }
+.tag i { display: block; width: 40px; height: 4px; margin: 2px auto 0; background: rgba(0,0,0,.4); border-radius: 2px; overflow: hidden; }
+.tag i b { display: block; height: 100%; background: #5fd15a; }
+#death { position: fixed; left: 50%; top: 38%; transform: translate(-50%, -50%); color: #fff; font-size: 20px; font-weight: 700; text-align: center; text-shadow: 0 2px 4px rgba(0,0,0,.7); pointer-events: none; display: none; }
+#vignette { position: fixed; inset: 0; pointer-events: none; box-shadow: inset 0 0 120px 30px rgba(255,0,0,.55); opacity: 0; transition: opacity .25s; }
+#buttons #btn-fire { width: 92px; height: 92px; background: rgba(200,40,40,.35); }
+#buttons #btn-fire.active { background: rgba(255,80,60,.7); }

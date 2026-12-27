@@ -1,8 +1,13 @@
 # Holding Pattern (prototype)
 
 Low-poly 3D arcade dogfight meant to run as a Discord Activity. This covers steps 1, 2, 4 and 5 of the build plan:
-the Discord-ready project, one plane you can steer, a ring run, and online play where the server flies every
-plane, your phone predicts your own plane, and other planes are smoothed. No shooting yet (step 6).
+the Discord-ready project, one plane you can steer, online play where the server flies every plane, and
+combat: guns, health, getting shot down, 3-second respawns with a shield, kills and deaths, and bots that
+fight back. The server decides every hit, rewinding targets ~130 ms so shots land where the shooter saw them.
+Rounds (step 6's 3-minute timer) come next.
+
+Scenery (trees, rocks, a village, a lighthouse, boats, rock arches) is built in code from simple shapes,
+so it's original, costs nothing to download and needs no licence.
 
 When the page can't reach a game server (for example the flight test page on claude.ai) it falls back to
 practice mode with local bots.
@@ -10,9 +15,11 @@ practice mode with local bots.
 ## Layout
 
 - `shared/flight.ts` – flight model and terrain, no dependencies. The server will run the same file in step 4.
-- `shared/protocol.ts` – the wire format: 6-byte inputs, packed snapshots (about 100 bytes with 4 planes).
-- `shared/flight.test.ts` and `server/test/multiplayer.test.ts` – checks (`npm test` runs both; the second starts
-  the server and connects scripted players).
+- `shared/sim.ts` – the game rules: bullets, hits, health, shoot-downs, respawns, bots. The server runs it per
+  room, and the page runs it for practice when there's no server.
+- `shared/protocol.ts` – the wire format: 6-byte inputs, packed snapshots (about 110 bytes with 4 planes).
+- `shared/flight.test.ts`, `shared/sim.test.ts` and `server/test/multiplayer.test.ts` – checks (`npm test` runs
+  all three; the last starts the server and connects scripted players).
 - `client/` – Vite + TypeScript + Three.js. `src/discord.ts` handles Discord login, `src/net.ts` the online play.
 - `server/` – Express + `ws`: `POST /api/token` (Discord OAuth2 code → access token), the game socket at `/ws`,
   and the built client. `src/game.ts` runs the rooms: 30 steps a second, 20 snapshots a second, up to 10 players,
@@ -31,8 +38,9 @@ npm install
 npm run dev          # http://localhost:5173
 ```
 
-Phone: drag on the left half to steer, hold BOOST, tap 180° to turn around.
-Desktop: point the mouse where to fly, or W A S D. Shift boosts, E turns around.
+Phone: drag on the left half to steer, hold FIRE to shoot, hold BOOST, tap 180° to turn around.
+Desktop: point the mouse where to fly, or W A S D. Click or Space fires, Shift boosts, E turns around.
+Aim at the small red circle in front of an enemy: it shows where to shoot so the bullets meet the plane.
 
 ## Play online with friends (host the server)
 
