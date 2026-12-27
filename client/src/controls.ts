@@ -34,6 +34,10 @@ export class Controls {
   private mouseFire = false;
   private quickTurnQueued = false;
   settings: SteeringSettings = { sensitivity: 0.8, invertPitch: false };
+  /** Where the guns point on screen (the crosshair). Mouse steering moves it toward the cursor. */
+  aimPoint = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+  get mouseAiming() { return this.mouse.active && !this.isTouch; }
+  get mousePos() { return { x: this.mouse.x, y: this.mouse.y }; }
 
   private stickEl = document.getElementById("stick")!;
   private knobEl = document.getElementById("stick-knob")!;
@@ -132,13 +136,14 @@ export class Controls {
       turn = keyTurn * Math.min(1, sens + 0.2);
       pitch = keyPitch * Math.min(1, sens + 0.2);
     } else if (this.mouse.active && !this.isTouch) {
-      // Mouse aim: the plane steers toward where the pointer is
-      const nx = (this.mouse.x - window.innerWidth / 2) / (window.innerWidth * 0.3);
-      const ny = (this.mouse.y - window.innerHeight / 2) / (window.innerHeight * 0.3);
+      // Mouse aim: the plane steers until its crosshair sits on the cursor, then holds there.
+      // Put the cursor on the red lead circle and the guns follow it.
+      const nx = (this.mouse.x - this.aimPoint.x) / (window.innerWidth * 0.18);
+      const ny = (this.mouse.y - this.aimPoint.y) / (window.innerHeight * 0.18);
       turn = shape(Math.max(-1, Math.min(1, nx)), MOUSE_DEADZONE, sens);
       pitch = shape(-Math.max(-1, Math.min(1, ny)), MOUSE_DEADZONE, sens);
     }
-    if (this.settings.invertPitch) pitch = -pitch;
+    if (this.settings.invertPitch && !(this.mouseAiming && this.stickId === null && !keyTurn && !keyPitch)) pitch = -pitch;
 
     const input: ShipInput = {
       turn,

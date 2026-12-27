@@ -123,6 +123,7 @@ const $ = (id: string) => document.getElementById(id)!;
 const statsEl = $("stats"), boostFill = $("boost-fill"), healthFill = $("health-fill"), statusEl = $("status");
 const fpsEl = $("fps"), scoreEl = $("scoreboard"), feedEl = $("killfeed"), deathEl = $("death");
 const crosshair = $("crosshair"), leadEl = $("lead"), vignette = $("vignette"), tagLayer = $("tags");
+const leadLine = $("lead-line"), cursorEl = $("cursor");
 let frames = 0, fpsTimer = performance.now(), lastBytes = 0, kbps = 0;
 let modeText = "Practice mode (no game server)";
 let lastKiller = "";
@@ -358,7 +359,7 @@ function frame(now: number) {
   const list = others(now);
   const seen = new Set<number>();
   let markerIndex = 0, tagIndex = 0;
-  let lead: { x: number; y: number; z: number; d: number } | null = null;
+  let lead: { x: number; y: number; z: number; d: number; ex: number; ey: number; ez: number } | null = null;
   for (const o of list) {
     seen.add(o.id);
     let m = meshes.get(o.id);
@@ -388,7 +389,7 @@ function frame(now: number) {
     if (st.alive && !o.shield && inFront && d < 700 && (!lead || d < lead.d)) {
       const tof = d / (COMBAT.bulletSpeed + s.speed);
       const [ox, oy, oz] = forwardVector(o);
-      lead = { x: o.x + ox * o.speed * tof, y: o.y + oy * o.speed * tof, z: o.z + oz * o.speed * tof, d };
+      lead = { x: o.x + ox * o.speed * tof, y: o.y + oy * o.speed * tof, z: o.z + oz * o.speed * tof, d, ex: o.x, ey: o.y, ez: o.z };
     }
   }
   for (const [id, m] of meshes) if (!seen.has(id)) { scene.remove(m.group); meshes.delete(id); wasAlive.delete(id); fireTimers.delete(id); }
@@ -406,13 +407,36 @@ function frame(now: number) {
   camera.lookAt(lookAt);
   camera.updateMatrixWorld();
 
-  // Crosshair where your guns point; lead circle where to aim at the nearest enemy
+  // Crosshair where your guns point; lead circle where to aim at the nearest enemy,
+  // joined to that enemy by a dashed line. Both turn green when you're on target.
+  let cx = window.innerWidth / 2, cy = window.innerHeight / 2;
   if (st.alive) {
     const c = project(px + fx * 300, py + fy * 300, pz + fz * 300);
-    show(crosshair, c.sx, c.sy);
+    cx = c.sx; cy = c.sy;
+    show(crosshair, cx, cy);
   } else crosshair.style.display = "none";
-  if (lead) { const l = project(lead.x, lead.y, lead.z); if (!l.behind) show(leadEl, l.sx, l.sy); else leadEl.style.display = "none"; }
-  else leadEl.style.display = "none";
+  controls.aimPoint = { x: cx, y: cy };
+  let onTarget = false;
+  const l = lead ? project(lead.x, lead.y, lead.z) : null;
+  if (lead && l && !l.behind) {
+    show(leadEl, l.sx, l.sy);
+    // the aim assist cone, in pixels at this zoom
+    const focal = window.innerHeight / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    onTarget = Math.hypot(l.sx - cx, l.sy - cy) < COMBAT.aimAssist * focal;
+    const e = project(lead.ex, lead.ey, lead.ez);
+    const len = Math.hypot(l.sx - e.sx, l.sy - e.sy);
+    if (!e.behind && len > 6) {
+      show(leadLine, e.sx, e.sy);
+      leadLine.style.width = `${len}px`;
+      leadLine.style.transform = `rotate(${Math.atan2(l.sy - e.sy, l.sx - e.sx)}rad)`;
+    } else leadLine.style.display = "none";
+  } else { leadEl.style.display = "none"; leadLine.style.display = "none"; }
+  crosshair.classList.toggle("on", onTarget);
+  leadEl.classList.toggle("on", onTarget);
+  // On a computer, a small ring marks the mouse: the plane turns until the crosshair reaches it
+  document.body.classList.toggle("mouse-aim", controls.mouseAiming);
+  if (controls.mouseAiming && st.alive && !paused) { const mp = controls.mousePos; show(cursorEl, mp.x, mp.y); }
+  else cursorEl.style.display = "none";
 
   renderer.render(scene, camera);
   updateHud(now, dt);

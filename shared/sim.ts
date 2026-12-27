@@ -12,7 +12,8 @@ export const COMBAT = {
   fireInterval: 0.1, // seconds between shots (10 per second)
   bulletSpeed: 420, // m/s, added to the plane's own speed
   bulletLife: 1.4, // seconds (about 600 m of range)
-  hitRadius: 7, // metres around a plane's centre
+  hitRadius: 9, // metres around a plane's centre
+  aimAssist: 0.05, // radians (~3 degrees): a player's bullets bend onto a target this close to the gun line
   spread: 0.006, // radians of random spread for players
   botSpread: 0.03,
   respawnTime: 3, // seconds after being shot down
@@ -143,13 +144,37 @@ export class World {
     const spread = p.bot ? COMBAT.botSpread * (p.aimJitter ?? 1) : COMBAT.spread;
     const yaw = s.yaw + (rnd() - 0.5) * 2 * spread;
     const pitch = s.pitch + (rnd() - 0.5) * 2 * spread;
-    const [fx, fy, fz] = forwardVector({ yaw, pitch });
+    let [fx, fy, fz] = forwardVector({ yaw, pitch });
     const v = COMBAT.bulletSpeed + s.speed;
+    // Light aim assist for players: if a target's lead point is within a few degrees, aim at it
+    if (!p.bot) {
+      const lead = this.assistTarget(p, fx, fy, fz, v);
+      if (lead) [fx, fy, fz] = lead;
+    }
     this.bullets.push({
       x: s.x + fx * 7, y: s.y + fy * 7, z: s.z + fz * 7,
       vx: fx * v, vy: fy * v, vz: fz * v,
       life: COMBAT.bulletLife, owner: p.id, rewind: p.bot ? 0 : COMBAT.rewindTicks,
     });
+  }
+
+  private assistTarget(p: Pilot, fx: number, fy: number, fz: number, v: number): [number, number, number] | null {
+    const s = p.state;
+    let best: [number, number, number] | null = null, bestCos = Math.cos(COMBAT.aimAssist);
+    for (const t of this.pilots.values()) {
+      if (t.id === p.id || !t.alive || t.shield > 0) continue;
+      // use where the shooter sees the target, like the hit check does
+      const h = t.history[Math.min(COMBAT.rewindTicks, t.history.length - 1)] ?? t.state;
+      const d = Math.hypot(h.x - s.x, h.y - s.y, h.z - s.z);
+      if (d > v * COMBAT.bulletLife) continue;
+      const tof = d / v;
+      const [tx, ty, tz] = forwardVector(t.state);
+      const lx = h.x + tx * t.state.speed * tof - s.x, ly = h.y + ty * t.state.speed * tof - s.y, lz = h.z + tz * t.state.speed * tof - s.z;
+      const ll = Math.hypot(lx, ly, lz) || 1;
+      const cos = (lx * fx + ly * fy + lz * fz) / ll;
+      if (cos > bestCos) { bestCos = cos; best = [lx / ll, ly / ll, lz / ll]; }
+    }
+    return best;
   }
 
   private moveBullets(dt: number) {
