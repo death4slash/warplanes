@@ -139,7 +139,7 @@ function onKill(killer: number, victim: number, cause: "shot" | "crash") {
   const text = cause === "crash" && killer < 0 ? `${v} crashed` : `${nameOf(killer)} shot down ${v}`;
   feed.push({ text, at: performance.now() });
   if (feed.length > 4) feed.shift();
-  if (victim === myId()) lastKiller = cause === "crash" && killer < 0 ? "the ground" : nameOf(killer);
+  if (victim === myId()) lastKiller = cause === "crash" && killer < 0 ? "" : nameOf(killer);
 }
 
 const markerLayer = $("markers");
@@ -184,7 +184,7 @@ function updateHud(now: number, dt: number) {
   statusEl.textContent = modeText;
 
   deathEl.style.display = st.alive ? "none" : "block";
-  if (!st.alive) deathEl.textContent = `Shot down by ${lastKiller || "someone"} · back in ${st.respawnIn.toFixed(1)}s`;
+  if (!st.alive) deathEl.textContent = `${lastKiller ? `Shot down by ${lastKiller}` : "You crashed"} · back in ${st.respawnIn.toFixed(1)}s`;
   vignette.style.opacity = now < hurtFlashUntil ? "1" : "0";
   crosshair.classList.toggle("hit", now < hitFlashUntil);
 
