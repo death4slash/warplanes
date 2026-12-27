@@ -6,7 +6,7 @@ import type { ShipInput } from "./sim.ts";
 export const TICK_RATE = 30; // server simulation steps per second
 export const SNAPSHOT_RATE = 20; // snapshots per second
 export const MAX_PLAYERS = 10;
-export const MIN_PLANES = 4; // server bots fill up to this many planes
+export const MIN_PLANES = 4; // when a room turns bots on, they fill up to this many planes
 
 export const MSG_INPUT = 1;
 export const MSG_SNAPSHOT = 2;
@@ -14,8 +14,10 @@ export const MSG_SNAPSHOT = 2;
 // ---------- JSON messages ----------
 export interface JoinMsg { t: "join"; room: string; name: string }
 export interface WelcomeMsg { t: "welcome"; id: number; room: string }
-export interface RosterMsg { t: "roster"; players: { id: number; name: string; bot: boolean; color: number; kills: number; deaths: number }[] }
+export interface RosterMsg { t: "roster"; bots: boolean; players: { id: number; name: string; bot: boolean; color: number; kills: number; deaths: number }[] }
 export interface FullMsg { t: "full" }
+/** Client -> server: anyone in the room can turn bots on or off for everyone. Off by default. */
+export interface BotsMsg { t: "bots"; on: boolean }
 /** Sent to the shooter and the plane that was hit. */
 export interface HitMsg { t: "hit"; by: number; target: number; health: number }
 /** Sent to everyone in the room. killer is -1 for a crash with nobody to credit. */

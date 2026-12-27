@@ -23,6 +23,7 @@ class Bot {
   ws: WebSocket;
   id = -1;
   roster: RosterMsg["players"] = [];
+  botsOn: boolean | null = null;
   last: Snapshot | null = null;
   snapshots = 0;
   bytes = 0;
@@ -40,7 +41,7 @@ class Bot {
       if (!isBinary) {
         const m = JSON.parse(String(data));
         if (m.t === "welcome") this.id = m.id;
-        if (m.t === "roster") this.roster = m.players;
+        if (m.t === "roster") { this.roster = m.players; this.botsOn = m.bots; }
         return;
       }
       const buf = data as Buffer;
@@ -78,6 +79,11 @@ try {
   await sleep(400);
   assert.ok(a.id > 0, "A got an id");
   assert.equal(a.humans(), 1);
+  assert.equal(a.last!.others.length, 0, "bots are off by default");
+  assert.equal(a.botsOn, false, "roster says bots are off");
+  a.ws.send(JSON.stringify({ t: "bots", on: true }));
+  await sleep(300);
+  assert.equal(a.botsOn, true, "turning bots on reaches the roster");
   assert.equal(a.last!.others.length, 3, "bots fill the room to 4 planes");
 
   const b = new Bot("room-one", "Bob");
@@ -85,6 +91,7 @@ try {
   await sleep(400);
   assert.equal(a.humans(), 2, "A sees B join");
   assert.equal(c.humans(), 1, "rooms are separate");
+  assert.equal(c.last!.others.length, 0, "the other room still has no bots");
   assert.equal(a.last!.others.length, 3, "a player replaced a bot");
 
   // A turns hard right for 2 seconds at 30 inputs per second, B flies level
@@ -116,6 +123,9 @@ try {
   await sleep(300);
   assert.equal(a.humans(), 1, "A sees B leave");
   assert.equal(a.last!.others.length, 3, "a bot refills the empty seat");
+  a.ws.send(JSON.stringify({ t: "bots", on: false }));
+  await sleep(300);
+  assert.equal(a.last!.others.length, 0, "turning bots off removes them");
 
   console.log(`multiplayer: all checks passed · ${kbps.toFixed(2)} KB/s per player with 4 planes · prediction correction avg ${meanErr.toFixed(2)} m, worst ${a.maxPredictionError.toFixed(2)} m`);
   a.ws.close();

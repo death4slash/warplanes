@@ -50,7 +50,10 @@ scene.add(tracers.mesh, explosions.group);
 setSimSeed(Date.now());
 const practice = new World();
 const practiceMe = practice.addPilot("You", MY_COLOR, false);
-for (let i = 0; i < 3; i++) { const b = practice.addPilot("", BOT_COLOR, true); b.name = `Bot ${b.id}`; }
+function setPracticeBots(on: boolean) {
+  for (const p of [...practice.pilots.values()]) if (p.bot) practice.removePilot(p.id);
+  if (on) for (let i = 0; i < 3; i++) { const b = practice.addPilot("", BOT_COLOR, true); b.name = `Bot ${b.id}`; }
+}
 
 let net: NetGame | null = null;
 const myId = () => (net ? net.id : practiceMe.id);
@@ -249,7 +252,7 @@ async function goOnline() {
     const humans = n.roster.filter((p) => !p.bot).length;
     modeText = `Online as ${name} · room ${room.slice(0, 12)} · ${humans} pilot${humans === 1 ? "" : "s"}`;
   };
-  n.onRoster = describe;
+  n.onRoster = () => { describe(); botsEl.checked = n.bots; };
   n.onHit = (m) => onHit(m.by, m.target);
   n.onKill = (m) => onKill(m.killer, m.victim, m.cause);
   let closed = false;
@@ -261,6 +264,7 @@ async function goOnline() {
       meshes.forEach((m) => scene.remove(m.group));
       meshes.clear();
     }
+    botsEl.checked = [...practice.pilots.values()].some((p) => p.bot);
     modeText = wasOnline ? `Practice mode (lost the server: ${reason})` : n.id > 0 ? `Practice mode (${reason})` : "Practice mode (no game server)";
   };
 
@@ -307,6 +311,13 @@ function saveSettings() {
 saveSettings();
 sensEl.addEventListener("input", saveSettings);
 invertEl.addEventListener("change", saveSettings);
+// Bots: off by default. Online it's one switch for the whole room; offline it's just this page.
+const botsEl = $("bots") as HTMLInputElement;
+botsEl.checked = false;
+botsEl.addEventListener("change", () => {
+  if (net) net.setBots(botsEl.checked);
+  else setPracticeBots(botsEl.checked);
+});
 $("help-close").addEventListener("click", () => { helpEl.style.display = "none"; paused = false; });
 $("btn-settings").addEventListener("click", () => { helpEl.style.display = "block"; paused = true; });
 

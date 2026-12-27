@@ -23,7 +23,7 @@ practice mode with local bots.
 - `client/` – Vite + TypeScript + Three.js. `src/discord.ts` handles Discord login, `src/net.ts` the online play.
 - `server/` – Express + `ws`: `POST /api/token` (Discord OAuth2 code → access token), the game socket at `/ws`,
   and the built client. `src/game.ts` runs the rooms: 30 steps a second, 20 snapshots a second, up to 10 players,
-  bots fill to 4 planes.
+  bots are off by default; anyone in the room can turn them on in the menu, and then they fill to 4 planes.
 
 Rooms: inside Discord the room is the Activity's instance id, so everyone in the same launch flies together.
 In a normal browser it's `lobby`, or whatever you put after `#` in the address (`…/#friday` is a private room).

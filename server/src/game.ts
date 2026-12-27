@@ -26,6 +26,8 @@ export class Room {
   private clients = new Map<number, Client>();
   private timer: NodeJS.Timeout;
   bytesSent = 0;
+  /** Bots are off until someone in the room turns them on. */
+  bots = false;
 
   constructor(readonly id: string, private onEmpty: (room: Room) => void) {
     let acc = 0;
@@ -83,8 +85,16 @@ export class Room {
     }
   }
 
+  setBots(on: boolean) {
+    if (on === this.bots) return;
+    this.bots = on;
+    if (!on) for (const p of [...this.world.pilots.values()]) if (p.bot) this.world.removePilot(p.id);
+    this.fillBots();
+    this.broadcastRoster();
+  }
+
   private fillBots() {
-    while (this.world.pilots.size < MIN_PLANES) {
+    while (this.bots && this.world.pilots.size < MIN_PLANES) {
       const p = this.world.addPilot("", BOT_COLOR, true);
       p.name = `Bot ${p.id}`;
     }
@@ -141,6 +151,7 @@ export class Room {
   private broadcastRoster() {
     const msg: RosterMsg = {
       t: "roster",
+      bots: this.bots,
       players: [...this.world.pilots.values()].map((p) => ({ id: p.id, name: p.name, bot: p.bot, color: p.color, kills: p.kills, deaths: p.deaths })),
     };
     for (const c of this.clients.values()) this.sendJson(c.socket, msg);

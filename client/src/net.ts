@@ -19,6 +19,7 @@ export function socketUrl(discord: boolean): string {
 export class NetGame {
   id = -1;
   roster: RosterEntry[] = [];
+  bots = false;
   connected = false;
   /** Your plane as predicted locally (what you see and steer). */
   predicted: PlaneState | null = null;
@@ -55,10 +56,14 @@ export class NetGame {
 
   private onJson(msg: ServerJson) {
     if (msg.t === "welcome") this.id = msg.id;
-    else if (msg.t === "roster") { this.roster = msg.players; this.onRoster?.(this.roster); }
+    else if (msg.t === "roster") { this.roster = msg.players; this.bots = msg.bots; this.onRoster?.(this.roster); }
     else if (msg.t === "hit") this.onHit?.(msg);
     else if (msg.t === "kill") this.onKill?.(msg);
     else if (msg.t === "full") this.onClose?.("room is full");
+  }
+
+  setBots(on: boolean) {
+    if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: "bots", on }));
   }
 
   private onSnapshot(buf: ArrayBuffer) {
