@@ -542,6 +542,20 @@ function frame(now: number) {
   tracers.update(dt);
   explosions.update(dt);
 
+  // Hear the planes around you: louder as they close in, pitch dropping as they pass
+  if (!lobbyShown) {
+    const heard = list.filter((o) => o.alive).map((o) => {
+      const [ox, oy, oz] = forwardVector(o);
+      return { id: o.id, x: o.x, y: o.y, z: o.z, vx: ox * o.speed, vy: oy * o.speed, vz: oz * o.speed };
+    });
+    const right = tmpAudio.setFromMatrixColumn(camera.matrixWorld, 0);
+    const myV = st.alive ? s.speed : 0;
+    audio.otherPlanes(heard, {
+      x: camera.position.x, y: camera.position.y, z: camera.position.z,
+      vx: fx * myV, vy: fy * myV, vz: fz * myV, rx: right.x, ry: right.y, rz: right.z,
+    });
+  } else audio.otherPlanes([], { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, rx: 1, ry: 0, rz: 0 });
+
   // Chase camera, or a slow fly-around of the island behind the joining screen
   if (lobbyShown) {
     const a = now / 20000;

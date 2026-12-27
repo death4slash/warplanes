@@ -8,6 +8,16 @@ type Note = number; // MIDI note number
 
 const midi = (n: Note) => 440 * Math.pow(2, (n - 69) / 12);
 
+/** A plane somebody else is flying, as heard from the camera. */
+export interface HeardPlane { id: number; x: number; y: number; z: number; vx: number; vy: number; vz: number }
+export interface Listener { x: number; y: number; z: number; vx: number; vy: number; vz: number; rx: number; ry: number; rz: number }
+
+const VOICES = 3; // engine sounds for the three nearest planes
+const HEAR_RANGE = 650; // metres
+const SOUND_SPEED = 340; // m/s, for the doppler pitch shift
+
+interface Voice { id: number; osc: OscillatorNode[]; filter: BiquadFilterNode; gain: GainNode; pan: StereoPannerNode }
+
 export interface AudioSettings { music: number; sfx: number; muted: boolean }
 
 export class GameAudio {
@@ -22,6 +32,7 @@ export class GameAudio {
   private engFilter!: BiquadFilterNode;
   private engGain!: GainNode;
   // music
+  private voices: Voice[] = [];
   private musicTimer = 0;
   private nextNoteTime = 0;
   private step = 0;
@@ -69,6 +80,27 @@ export class GameAudio {
       this.engOsc.push(o);
     }
 
+    // other planes: a small pool of engine voices, each with its own volume, pan and pitch
+    for (let i = 0; i < VOICES; i++) {
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.value = 900;
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      const pan = ctx.createStereoPanner();
+      filter.connect(gain).connect(pan).connect(this.sfxBus);
+      const osc = [-6, 7].map((detune, k) => {
+        const o = ctx.createOscillator();
+        o.type = k === 0 ? "sawtooth" : "square";
+        o.frequency.value = 80;
+        o.detune.value = detune;
+        o.connect(filter);
+        o.start();
+        return o;
+      });
+      this.voices.push({ id: -1, osc, filter, gain, pan });
+    }
+
     this.nextNoteTime = ctx.currentTime + 0.1;
     this.musicTimer = window.setInterval(() => this.scheduleMusic(), 50);
   }
@@ -89,6 +121,40 @@ export class GameAudio {
     for (const o of this.engOsc) o.frequency.setTargetAtTime(f, t, 0.15);
     this.engFilter.frequency.setTargetAtTime(boosting ? 1500 : 650, t, 0.2);
     this.engGain.gain.setTargetAtTime(flying ? (boosting ? 0.16 : 0.1) : 0, t, 0.25);
+  }
+
+  /**
+   * Engines of other planes: louder and brighter as they close in, panned left or
+   * right, and pitched up while approaching and down as they fly away.
+   */
+  otherPlanes(planes: HeardPlane[], l: Listener) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const near = planes
+      .map((p) => ({ p, d: Math.hypot(p.x - l.x, p.y - l.y, p.z - l.z) }))
+      .filter((e) => e.d < HEAR_RANGE)
+      .sort((a, b) => a.d - b.d)
+      .slice(0, VOICES);
+    // keep a plane on the voice it already had, so its sound doesn't jump
+    const free = this.voices.filter((v) => !near.some((e) => e.p.id === v.id));
+    for (const e of near) {
+      let v = this.voices.find((x) => x.id === e.p.id);
+      if (!v) { v = free.shift(); if (!v) continue; v.id = e.p.id; }
+      const { p, d } = e;
+      const ux = (p.x - l.x) / (d || 1), uy = (p.y - l.y) / (d || 1), uz = (p.z - l.z) / (d || 1);
+      // closing speed along the line between you: positive when coming together
+      const closing = (l.vx - p.vx) * ux + (l.vy - p.vy) * uy + (l.vz - p.vz) * uz;
+      const doppler = SOUND_SPEED / (SOUND_SPEED - Math.max(-250, Math.min(250, closing)));
+      const speed = Math.hypot(p.vx, p.vy, p.vz);
+      const f = (55 + speed * 0.5) * doppler;
+      for (const o of v.osc) o.frequency.setTargetAtTime(f, t, 0.08);
+      const near01 = Math.max(0, 1 - d / HEAR_RANGE);
+      v.gain.gain.setTargetAtTime(0.18 * near01 * near01, t, 0.08);
+      v.filter.frequency.setTargetAtTime(400 + 1800 * near01, t, 0.1);
+      const side = ux * l.rx + uy * l.ry + uz * l.rz; // -1 left .. 1 right
+      v.pan.pan.setTargetAtTime(Math.max(-0.9, Math.min(0.9, side)), t, 0.08);
+    }
+    for (const v of free) { v.id = -1; v.gain.gain.setTargetAtTime(0, t, 0.2); }
   }
 
   // ---------- one-shots ----------
