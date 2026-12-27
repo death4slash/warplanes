@@ -17,7 +17,8 @@
       <div id="killfeed"></div>
       <div id="rings"></div>
       <div id="fps"></div>
-      <button id="btn-settings" type="button">Steering</button>
+      <button id="btn-settings" type="button">Settings</button>
+      <div id="timer"></div>
     </div>
     <div id="vignette"></div>
     <div id="tags"></div>
@@ -41,8 +42,26 @@
         <input id="sens" type="range" min="0.4" max="1.5" step="0.05" value="0.8" />
       </label>
       <label class="setting check"><input id="invert" type="checkbox" /> Pull back to climb (flight-stick style)</label>
+      <label class="setting">Music <input id="vol-music" type="range" min="0" max="1" step="0.05" value="0.45" /></label>
+      <label class="setting">Sound effects <input id="vol-sfx" type="range" min="0" max="1" step="0.05" value="0.8" /></label>
+      <label class="setting check"><input id="mute" type="checkbox" /> Mute all sound (M)</label>
       <label class="setting check"><input id="bots" type="checkbox" /> Bots <span id="bots-note">(fill the sky to 4 planes, for everyone in this room)</span></label>
       <button id="help-close" type="button">Fly</button>
+    </div>
+    <div id="lobby">
+      <div class="lobby-card">
+        <div class="lobby-title">WARPLANES</div>
+        <div id="lobby-head">Connecting…</div>
+        <div id="lobby-sub"></div>
+        <ol id="lobby-list"></ol>
+        <div class="lobby-actions">
+          <button id="ready-btn" type="button">Ready</button>
+          <button id="jump-btn" type="button">Jump in</button>
+        </div>
+        <div class="lobby-foot">
+          <button id="lobby-settings" type="button">Controls &amp; settings</button>
+        </div>
+      </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

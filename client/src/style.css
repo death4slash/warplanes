@@ -65,3 +65,29 @@ body.mouse-aim, body.mouse-aim canvas { cursor: none; }
 #buttons #btn-fire { width: 92px; height: 92px; background: rgba(200,40,40,.35); }
 #buttons #btn-fire.active { background: rgba(255,80,60,.7); }
 #bots-note { opacity: .65; font-size: .85em; }
+
+/* ---------- joining screen ---------- */
+#lobby { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: radial-gradient(ellipse at center, rgba(10,25,40,.45), rgba(10,25,40,.8)); z-index: 5; padding: calc(12px + var(--sat)) calc(12px + var(--sar)) calc(12px + var(--sab)) calc(12px + var(--sal)); }
+#lobby.show { display: flex; }
+.lobby-card { width: min(440px, 100%); max-height: 100%; overflow-y: auto; background: rgba(10,25,40,.88); color: #fff; border-radius: 16px; padding: 18px 20px 14px; box-shadow: 0 10px 40px rgba(0,0,0,.35); text-align: center; }
+.lobby-title { font-weight: 900; letter-spacing: .08em; font-size: 30px; color: #ffb43a; text-shadow: 0 2px 0 #7a3b12; }
+#lobby-head { font-size: 20px; font-weight: 700; margin-top: 6px; }
+#lobby-head.big { font-size: 56px; line-height: 1.1; color: #ffd27a; }
+#lobby-sub { font-size: 13px; opacity: .8; margin-top: 2px; min-height: 1em; }
+#lobby-list { list-style: none; padding: 0; margin: 12px 0; text-align: left; }
+#lobby-list li { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px; background: rgba(255,255,255,.06); margin-bottom: 4px; font-size: 15px; }
+#lobby-list li.me { outline: 2px solid rgba(255,180,58,.7); }
+#lobby-list .dot { width: 12px; height: 12px; border-radius: 3px; flex: none; }
+#lobby-list .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#lobby-list .state { font-size: 13px; opacity: .85; }
+#lobby-list .state.ok { color: #6be36a; opacity: 1; font-weight: 700; }
+#lobby-list .medal { font-weight: 800; color: #ffd27a; width: 18px; }
+.lobby-actions { display: flex; gap: 8px; justify-content: center; }
+.lobby-actions button { padding: 12px 34px; border: 0; border-radius: 10px; font-weight: 800; font-size: 17px; background: #ffb43a; color: #1a1a1a; }
+#ready-btn.on { background: #3f4f63; color: #fff; }
+#jump-btn { background: #6be36a; display: none; }
+.lobby-foot { margin-top: 10px; }
+.lobby-foot button { background: none; border: 0; color: #9fc6ff; font-size: 13px; text-decoration: underline; }
+#help { z-index: 6; }
+#timer { position: fixed; top: calc(8px + var(--sat)); left: 50%; transform: translateX(-50%); color: #fff; font-weight: 800; font-size: 20px; text-shadow: 0 1px 3px rgba(0,0,0,.6); display: none; }
+#timer.low { color: #ff6a5a; }

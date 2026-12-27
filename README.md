@@ -21,6 +21,8 @@ practice mode with local bots.
 - `shared/flight.test.ts`, `shared/sim.test.ts` and `server/test/multiplayer.test.ts` – checks (`npm test` runs
   all three; the last starts the server and connects scripted players).
 - `client/` – Vite + TypeScript + Three.js. `src/discord.ts` handles Discord login, `src/net.ts` the online play.
+- Rooms run a lobby (everyone ticks Ready), a 3-second countdown, a 3-minute match and a 10-second results screen. Late joiners can jump into a running match.
+- Sound and music are generated in the browser with the Web Audio API (`client/src/audio.ts`), so there are no audio files to license.
 - `server/` – Express + `ws`: `POST /api/token` (Discord OAuth2 code → access token), the game socket at `/ws`,
   and the built client. `src/game.ts` runs the rooms: 30 steps a second, 20 snapshots a second, up to 10 players,
   bots are off by default; anyone in the room can turn them on in the menu, and then they fill to 4 planes.

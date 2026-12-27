@@ -6,6 +6,11 @@ import type { ShipInput } from "./sim.ts";
 export const TICK_RATE = 30; // server simulation steps per second
 export const SNAPSHOT_RATE = 20; // snapshots per second
 export const MAX_PLAYERS = 10;
+/** Match flow: lobby (ready up) -> countdown -> match -> results -> lobby. Seconds. */
+export const COUNTDOWN_SECONDS = 3;
+export const MATCH_SECONDS = 180;
+export const RESULTS_SECONDS = 10;
+export type Phase = "lobby" | "countdown" | "match" | "results";
 export const MIN_PLANES = 4; // when a room turns bots on, they fill up to this many planes
 
 export const MSG_INPUT = 1;
@@ -14,10 +19,21 @@ export const MSG_SNAPSHOT = 2;
 // ---------- JSON messages ----------
 export interface JoinMsg { t: "join"; room: string; name: string }
 export interface WelcomeMsg { t: "welcome"; id: number; room: string }
-export interface RosterMsg { t: "roster"; bots: boolean; players: { id: number; name: string; bot: boolean; color: number; kills: number; deaths: number }[] }
+export interface RosterMsg {
+  t: "roster";
+  bots: boolean;
+  phase: Phase;
+  /** seconds left in the countdown, match or results; 0 in the lobby */
+  timeLeft: number;
+  players: { id: number; name: string; bot: boolean; color: number; kills: number; deaths: number; ready: boolean; playing: boolean }[];
+}
 export interface FullMsg { t: "full" }
 /** Client -> server: anyone in the room can turn bots on or off for everyone. Off by default. */
 export interface BotsMsg { t: "bots"; on: boolean }
+/** Client -> server: tick or untick Ready in the lobby. */
+export interface ReadyMsg { t: "ready"; on: boolean }
+/** Client -> server: join a match that is already running. */
+export interface JumpInMsg { t: "jump_in" }
 /** Sent to the shooter and the plane that was hit. */
 export interface HitMsg { t: "hit"; by: number; target: number; health: number }
 /** Sent to everyone in the room. killer is -1 for a crash with nobody to credit. */

@@ -70,10 +70,12 @@ wss.on("connection", (ws) => {
     if (pilot && room) {
       if (isBinary) room.onMessage(pilot, toBytes(data));
       else {
-        // the only JSON after joining: {"t":"bots","on":true|false}
+        // JSON after joining: bots on/off, ready on/off, jump into a running match
         try {
           const m = JSON.parse(data.toString());
           if (m?.t === "bots" && typeof m.on === "boolean") room.setBots(m.on);
+          else if (m?.t === "ready" && typeof m.on === "boolean") room.setReady(pilot, m.on);
+          else if (m?.t === "jump_in") room.jumpIn(pilot);
         } catch { /* ignore */ }
       }
       return;

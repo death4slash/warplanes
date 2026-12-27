@@ -5,7 +5,8 @@ import type { WebSocket } from "ws";
 import { World, IDLE_INPUT, type Pilot, type ShipInput } from "../../shared/sim.ts";
 import {
   decodeInput, encodeSnapshot, MAX_PLAYERS, MIN_PLANES, PLANE_COLORS, seqNewer, TICK_RATE,
-  type RosterMsg, type ServerJson,
+  COUNTDOWN_SECONDS, MATCH_SECONDS, RESULTS_SECONDS,
+  type Phase, type RosterMsg, type ServerJson,
 } from "../../shared/protocol.ts";
 
 const DT = 1 / TICK_RATE;
@@ -19,6 +20,7 @@ interface Client {
   lastInput: ShipInput;
   ackSeq: number;
   lastSeq: number | null;
+  ready: boolean;
 }
 
 export class Room {
@@ -28,6 +30,9 @@ export class Room {
   bytesSent = 0;
   /** Bots are off until someone in the room turns them on. */
   bots = false;
+  phase: Phase = "lobby";
+  /** ticks left in the current phase (countdown, match, results) */
+  private phaseTicks = 0;
 
   constructor(readonly id: string, private onEmpty: (room: Room) => void) {
     let acc = 0;
@@ -53,9 +58,11 @@ export class Room {
     const color = PLANE_COLORS.find((c) => !used.has(c)) ?? PLANE_COLORS[this.clients.size % PLANE_COLORS.length];
     const pilot = this.world.addPilot(name.slice(0, 32), color, false);
     if (!pilot.name) pilot.name = `Pilot ${pilot.id}`;
-    const client: Client = { pilot, socket, queue: [], lastInput: IDLE_INPUT, ackSeq: 0, lastSeq: null };
+    this.world.bench(pilot); // everyone starts on the joining screen
+    const client: Client = { pilot, socket, queue: [], lastInput: IDLE_INPUT, ackSeq: 0, lastSeq: null, ready: false };
     this.clients.set(pilot.id, client);
     this.fillBots();
+    this.checkReady(); // a newcomer who isn't ready yet holds back a countdown
     this.sendJson(socket, { t: "welcome", id: pilot.id, room: this.id });
     this.broadcastRoster();
     return client;
@@ -70,6 +77,56 @@ export class Room {
       return;
     }
     this.fillBots();
+    this.checkReady();
+    this.broadcastRoster();
+  }
+
+  /** Lobby: tick Ready. When every player in the room is ready, the countdown starts. */
+  setReady(client: Client, on: boolean) {
+    if (this.phase !== "lobby" && this.phase !== "countdown") return;
+    client.ready = on;
+    this.checkReady();
+    this.broadcastRoster();
+  }
+
+  /** Join a match that is already running. */
+  jumpIn(client: Client) {
+    if (this.phase !== "match" || !client.pilot.benched) return;
+    client.ready = true;
+    this.world.unbench(client.pilot);
+    this.broadcastRoster();
+  }
+
+  private checkReady() {
+    const all = [...this.clients.values()];
+    const allReady = all.length > 0 && all.every((c) => c.ready);
+    if (this.phase === "lobby" && allReady) this.setPhase("countdown");
+    else if (this.phase === "countdown" && !allReady) this.setPhase("lobby");
+  }
+
+  private setPhase(phase: Phase) {
+    const prev = this.phase;
+    this.phase = phase;
+    if (phase === "countdown") this.phaseTicks = COUNTDOWN_SECONDS * TICK_RATE;
+    else if (phase === "match") {
+      this.phaseTicks = MATCH_SECONDS * TICK_RATE;
+      this.world.resetScores();
+      for (const c of this.clients.values()) if (c.ready) this.world.unbench(c.pilot);
+    } else if (phase === "results") {
+      this.phaseTicks = RESULTS_SECONDS * TICK_RATE;
+      for (const c of this.clients.values()) this.world.bench(c.pilot);
+    } else {
+      // back to the lobby: after a match everyone readies up again; a cancelled countdown keeps who was ready
+      if (prev === "results") for (const c of this.clients.values()) c.ready = false;
+      this.phaseTicks = 0;
+    }
+  }
+
+  private advancePhase() {
+    if (this.phase === "lobby") return;
+    if (--this.phaseTicks > 0) return;
+    const next: Record<Phase, Phase> = { lobby: "lobby", countdown: "match", match: "results", results: "lobby" };
+    this.setPhase(next[this.phase]);
     this.broadcastRoster();
   }
 
@@ -113,6 +170,7 @@ export class Room {
       }
     }
     this.world.step(DT, inputs);
+    this.advancePhase();
 
     let rosterChanged = false;
     for (const e of this.world.events) {
@@ -141,7 +199,7 @@ export class Room {
     for (const c of this.clients.values()) {
       if (c.socket.readyState !== c.socket.OPEN) continue;
       const me = c.pilot;
-      const others = all.filter((o) => o.id !== me.id).map((o) => ({ id: o.id, s: o.state, st: status(o) }));
+      const others = all.filter((o) => o.id !== me.id && !o.benched).map((o) => ({ id: o.id, s: o.state, st: status(o) }));
       const buf = encodeSnapshot(this.world.tick, c.ackSeq, { s: me.state, st: { ...status(me), respawnIn: Math.max(0, me.respawnIn) } }, others);
       this.bytesSent += buf.byteLength;
       c.socket.send(buf);
@@ -152,7 +210,12 @@ export class Room {
     const msg: RosterMsg = {
       t: "roster",
       bots: this.bots,
-      players: [...this.world.pilots.values()].map((p) => ({ id: p.id, name: p.name, bot: p.bot, color: p.color, kills: p.kills, deaths: p.deaths })),
+      phase: this.phase,
+      timeLeft: this.phaseTicks / TICK_RATE,
+      players: [...this.world.pilots.values()].map((p) => ({
+        id: p.id, name: p.name, bot: p.bot, color: p.color, kills: p.kills, deaths: p.deaths,
+        ready: p.bot || !!this.clients.get(p.id)?.ready, playing: !p.benched,
+      })),
     };
     for (const c of this.clients.values()) this.sendJson(c.socket, msg);
   }

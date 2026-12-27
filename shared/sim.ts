@@ -43,6 +43,8 @@ export interface Pilot {
   lastHitBy: number; // pilot id, or -1
   lastHitAt: number; // tick
   crashCooldown: number;
+  /** Sitting out (lobby, results, or joined mid-match and not in yet): not flying, not a target. */
+  benched: boolean;
   history: { x: number; y: number; z: number }[]; // newest first
   // bots
   target?: { x: number; y: number; z: number };
@@ -94,7 +96,7 @@ export class World {
     const p: Pilot = {
       id, name, color, bot, state: spawnState(), health: COMBAT.maxHealth, alive: true, respawnIn: 0,
       shield: COMBAT.shieldTime, kills: 0, deaths: 0, firing: false, fireCooldown: 0,
-      lastHitBy: -1, lastHitAt: -1000, crashCooldown: 0, history: [],
+      lastHitBy: -1, lastHitAt: -1000, crashCooldown: 0, history: [], benched: false,
       target: bot ? botWaypoint() : undefined, aimJitter: bot ? 0.5 + rnd() : undefined,
     };
     this.pilots.set(id, p);
@@ -110,6 +112,7 @@ export class World {
   step(dt: number, inputs: Map<number, ShipInput>) {
     this.tick++;
     for (const p of this.pilots.values()) {
+      if (p.benched) continue;
       if (!p.alive) {
         p.respawnIn -= dt;
         if (p.respawnIn <= 0) this.respawn(p);
@@ -221,6 +224,26 @@ export class World {
     const k = this.pilots.get(killer);
     if (k && k.id !== t.id) k.kills++;
     this.events.push({ type: "kill", killer: k ? k.id : -1, victim: t.id, cause });
+  }
+
+  /** Take a plane out of the sky without counting a death (lobby, results). */
+  bench(p: Pilot) {
+    p.benched = true;
+    p.alive = false;
+    p.respawnIn = 0;
+    p.firing = false;
+    this.bullets = this.bullets.filter((b) => b.owner !== p.id);
+  }
+
+  /** Put a benched plane back in the sky at a fresh spawn point. */
+  unbench(p: Pilot) {
+    p.benched = false;
+    this.respawn(p);
+  }
+
+  /** Start of a match: everyone's score back to zero. */
+  resetScores() {
+    for (const p of this.pilots.values()) { p.kills = 0; p.deaths = 0; }
   }
 
   private respawn(p: Pilot) {

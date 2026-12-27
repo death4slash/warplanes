@@ -3,7 +3,7 @@ import { stepPlane, type PlaneState } from "../../shared/flight.ts";
 import type { ShipInput } from "../../shared/sim.ts";
 import {
   decodeSnapshot, encodeInput, seqNewer, TICK_RATE,
-  type HitMsg, type KillMsg, type OwnStatus, type RemotePlane, type RosterMsg, type ServerJson,
+  type HitMsg, type KillMsg, type OwnStatus, type Phase, type RemotePlane, type RosterMsg, type ServerJson,
 } from "../../shared/protocol.ts";
 
 const INTERP_DELAY_MS = 100; // draw other planes this far in the past, so there are two snapshots to blend
@@ -20,6 +20,9 @@ export class NetGame {
   id = -1;
   roster: RosterEntry[] = [];
   bots = false;
+  phase: Phase = "lobby";
+  /** when the current countdown, match or results phase ends (performance.now() ms) */
+  phaseEndsAt = 0;
   connected = false;
   /** Your plane as predicted locally (what you see and steer). */
   predicted: PlaneState | null = null;
@@ -56,14 +59,20 @@ export class NetGame {
 
   private onJson(msg: ServerJson) {
     if (msg.t === "welcome") this.id = msg.id;
-    else if (msg.t === "roster") { this.roster = msg.players; this.bots = msg.bots; this.onRoster?.(this.roster); }
+    else if (msg.t === "roster") { this.roster = msg.players; this.bots = msg.bots; this.phase = msg.phase; this.phaseEndsAt = performance.now() + msg.timeLeft * 1000; this.onRoster?.(this.roster); }
     else if (msg.t === "hit") this.onHit?.(msg);
     else if (msg.t === "kill") this.onKill?.(msg);
     else if (msg.t === "full") this.onClose?.("room is full");
   }
 
-  setBots(on: boolean) {
-    if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: "bots", on }));
+  setBots(on: boolean) { this.sendJson({ t: "bots", on }); }
+  setReady(on: boolean) { this.sendJson({ t: "ready", on }); }
+  jumpIn() { this.sendJson({ t: "jump_in" }); }
+  /** seconds left in the countdown, match or results */
+  timeLeft(now = performance.now()) { return Math.max(0, (this.phaseEndsAt - now) / 1000); }
+  get me() { return this.roster.find((p) => p.id === this.id); }
+  private sendJson(m: object) {
+    if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(m));
   }
 
   private onSnapshot(buf: ArrayBuffer) {

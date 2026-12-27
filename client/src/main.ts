@@ -11,6 +11,7 @@ import { Controls } from "./controls";
 import { buildClouds, buildPlane, buildScenery, buildTerrain, buildWater, Explosions, Tracers } from "./world";
 import { connectDiscord, inDiscord } from "./discord";
 import { NetGame, socketUrl } from "./net";
+import { GameAudio } from "./audio";
 
 const DT = 1 / TICK_RATE; // same step as the server, so prediction lines up
 const BOT_COLOR = 0x5a6f8c;
@@ -42,6 +43,24 @@ applySize();
 window.addEventListener("resize", applySize);
 
 scene.add(buildTerrain(), buildWater(), buildClouds(), buildScenery());
+// ---------- sound: starts on the first touch, click or key press ----------
+const audio = new GameAudio();
+try {
+  const saved = JSON.parse(localStorage.getItem("hp-audio") ?? "null");
+  if (saved && typeof saved.music === "number") audio.settings.music = saved.music;
+  if (saved && typeof saved.sfx === "number") audio.settings.sfx = saved.sfx;
+  if (saved && typeof saved.muted === "boolean") audio.settings.muted = saved.muted;
+} catch { /* storage may be blocked */ }
+const unlockAudio = () => audio.start();
+window.addEventListener("pointerdown", unlockAudio);
+window.addEventListener("keydown", unlockAudio);
+const camDist = (x: number, y: number, z: number) => camera.position.distanceTo(tmpAudio.set(x, y, z));
+const tmpAudio = new THREE.Vector3();
+function boom(x: number, y: number, z: number) {
+  explosions.boom(x, y, z);
+  audio.explosion(camDist(x, y, z));
+}
+
 const tracers = new Tracers();
 const explosions = new Explosions();
 scene.add(tracers.mesh, explosions.group);
@@ -116,6 +135,7 @@ function spawnTracers(key: number, firing: boolean, x: number, y: number, z: num
     const [fx, fy, fz] = forwardVector(s);
     const v = COMBAT.bulletSpeed + s.speed;
     tracers.spawn(x + fx * 7, y + fy * 7, z + fz * 7, fx * v, fy * v, fz * v, COMBAT.bulletLife);
+    audio.gun(key === -1 ? 0 : Math.max(1, camDist(x, y, z)));
     t += COMBAT.fireInterval;
   }
   if (key === -1) myFireTimer = t; else fireTimers.set(key, t);
@@ -135,14 +155,15 @@ let hitFlashUntil = 0, hurtFlashUntil = 0;
 
 function onHit(by: number, target: number) {
   const now = performance.now();
-  if (by === myId()) hitFlashUntil = now + 120;
-  if (target === myId()) hurtFlashUntil = now + 250;
+  if (by === myId()) { hitFlashUntil = now + 120; audio.hitConfirm(); }
+  if (target === myId()) { hurtFlashUntil = now + 250; audio.hurt(); }
 }
 function onKill(killer: number, victim: number, cause: "shot" | "crash") {
   const v = nameOf(victim);
   const text = cause === "crash" && killer < 0 ? `${v} crashed` : `${nameOf(killer)} shot down ${v}`;
   feed.push({ text, at: performance.now() });
   if (feed.length > 4) feed.shift();
+  if (killer === myId() && victim !== myId()) audio.killChime();
   if (victim === myId()) lastKiller = cause === "crash" && killer < 0 ? "" : nameOf(killer);
 }
 
@@ -187,7 +208,7 @@ function updateHud(now: number, dt: number) {
   controls.setQuickTurnReady(s.quickTurnCooldown === 0);
   statusEl.textContent = modeText;
 
-  deathEl.style.display = st.alive ? "none" : "block";
+  deathEl.style.display = st.alive || lobbyShown ? "none" : "block";
   if (!st.alive) deathEl.textContent = `${lastKiller ? `Shot down by ${lastKiller}` : "You crashed"} · back in ${st.respawnIn.toFixed(1)}s`;
   vignette.style.opacity = now < hurtFlashUntil ? "1" : "0";
   crosshair.classList.toggle("hit", now < hitFlashUntil);
@@ -275,6 +296,9 @@ async function goOnline() {
     if (n.predicted && n.id > 0) {
       net = n;
       acc = 0;
+      helpEl.style.display = "none";
+      paused = false;
+      helpClose.textContent = "Done";
       meshes.forEach((m) => scene.remove(m.group));
       meshes.clear();
       describe();
@@ -318,7 +342,113 @@ botsEl.addEventListener("change", () => {
   if (net) net.setBots(botsEl.checked);
   else setPracticeBots(botsEl.checked);
 });
-$("help-close").addEventListener("click", () => { helpEl.style.display = "none"; paused = false; });
+const helpClose = $("help-close");
+helpClose.addEventListener("click", () => { helpEl.style.display = "none"; paused = false; audio.click(); });
+$("lobby-settings").addEventListener("click", () => { helpEl.style.display = "block"; });
+
+// Sound settings
+const musicEl = $("vol-music") as HTMLInputElement, sfxEl = $("vol-sfx") as HTMLInputElement, muteEl = $("mute") as HTMLInputElement;
+musicEl.value = String(audio.settings.music);
+sfxEl.value = String(audio.settings.sfx);
+muteEl.checked = audio.settings.muted;
+function saveAudio() {
+  audio.settings.music = Number(musicEl.value);
+  audio.settings.sfx = Number(sfxEl.value);
+  audio.settings.muted = muteEl.checked;
+  audio.apply();
+  try { localStorage.setItem("hp-audio", JSON.stringify(audio.settings)); } catch { /* ignore */ }
+}
+musicEl.addEventListener("input", saveAudio);
+sfxEl.addEventListener("input", saveAudio);
+muteEl.addEventListener("change", saveAudio);
+window.addEventListener("keydown", (e) => {
+  if (e.code === "KeyM" && !e.repeat) { muteEl.checked = !muteEl.checked; saveAudio(); }
+});
+
+// ---------- joining screen: ready up, countdown, match, results ----------
+const lobbyEl = $("lobby"), lobbyHead = $("lobby-head"), lobbySub = $("lobby-sub"), lobbyList = $("lobby-list");
+const readyBtn = $("ready-btn"), jumpBtn = $("jump-btn"), timerEl = $("timer");
+let lobbyShown = false;
+let lobbyTimer = 0;
+let lastPhase = "";
+let lastCount = -1;
+readyBtn.addEventListener("click", () => { if (net) { net.setReady(!net.me?.ready); audio.click(); } });
+jumpBtn.addEventListener("click", () => { if (net) { net.jumpIn(); audio.click(); } });
+const fmtTime = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+
+function updateLobby(now: number, dt: number) {
+  if (!net) {
+    lobbyShown = false;
+    lobbyEl.classList.remove("show");
+    timerEl.style.display = "none";
+    audio.intensity = paused ? 0 : 1;
+    return;
+  }
+  const phase = net.phase, me = net.me, left = net.timeLeft(now);
+  const playing = !!me?.playing;
+  lobbyShown = phase !== "match" || !playing;
+  lobbyEl.classList.toggle("show", lobbyShown);
+  audio.intensity = phase === "match" ? 1 : 0;
+
+  // sounds on phase changes
+  if (phase !== lastPhase) {
+    if (phase === "results") audio.fanfare();
+    lastPhase = phase;
+    lastCount = -1;
+  }
+  if (phase === "countdown") {
+    const c = Math.ceil(left);
+    if (c !== lastCount && c > 0) { audio.countdownBeep(false); lastCount = c; }
+  } else if (phase === "match" && lastCount !== 0 && left > 178) { audio.countdownBeep(true); lastCount = 0; }
+
+  timerEl.style.display = phase === "match" && playing ? "block" : "none";
+  timerEl.textContent = fmtTime(left);
+  timerEl.classList.toggle("low", left < 30);
+
+  lobbyTimer -= dt;
+  if (!lobbyShown || lobbyTimer > 0) return;
+  lobbyTimer = 0.2;
+
+  const humans = net.roster.filter((p) => !p.bot);
+  const readyCount = humans.filter((p) => p.ready).length;
+  lobbyHead.classList.toggle("big", phase === "countdown");
+  readyBtn.style.display = phase === "lobby" || phase === "countdown" ? "" : "none";
+  readyBtn.textContent = me?.ready ? "Not ready" : "Ready";
+  readyBtn.classList.toggle("on", !!me?.ready);
+  jumpBtn.style.display = phase === "match" && !playing ? "" : "none";
+
+  let rows = net.roster.slice();
+  if (phase === "lobby") {
+    lobbyHead.textContent = "Waiting for pilots";
+    lobbySub.textContent = humans.length === 1
+      ? "Press Ready to start, or wait for friends in the voice channel to join."
+      : `${readyCount} of ${humans.length} ready. The match starts when everyone is ready.`;
+  } else if (phase === "countdown") {
+    lobbyHead.textContent = String(Math.max(1, Math.ceil(left)));
+    lobbySub.textContent = "Get ready…";
+  } else if (phase === "match") {
+    lobbyHead.textContent = "Match in progress";
+    lobbySub.textContent = `${fmtTime(left)} left. Jump in now, or wait for the next match.`;
+    rows.sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+  } else {
+    rows.sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+    const top = rows.find((r) => r.playing || r.kills > 0 || r.deaths > 0) ?? rows[0];
+    lobbyHead.textContent = top ? `${top.id === myId() ? "You win" : `${top.name} wins`}!` : "Match over";
+    lobbySub.textContent = `Back to the lobby in ${Math.ceil(left)}s`;
+  }
+  const showScores = phase === "match" || phase === "results";
+  lobbyList.innerHTML = rows.map((r, i) => {
+    const color = `#${r.color.toString(16).padStart(6, "0")}`;
+    const name = r.id === myId() ? `${r.name} (you)` : r.name;
+    const state = showScores
+      ? `<span class="state">${r.kills} kills · ${r.deaths} deaths</span>`
+      : r.bot ? `<span class="state">bot</span>`
+      : r.ready ? `<span class="state ok">Ready</span>` : `<span class="state">Not ready</span>`;
+    const medal = phase === "results" ? `<span class="medal">${i + 1}</span>` : "";
+    return `<li class="${r.id === myId() ? "me" : ""}">${medal}<span class="dot" style="background:${color}"></span><span class="name">${escapeHtml(name)}</span>${state}</li>`;
+  }).join("");
+}
+
 $("btn-settings").addEventListener("click", () => { helpEl.style.display = "block"; paused = true; });
 
 // ---------- loop ----------
@@ -355,14 +485,16 @@ function frame(now: number) {
   if (net) net.decayCorrection(dt);
 
   // Own plane, nudged forward by the time since the last tick so it moves smoothly between steps
+  updateLobby(now, dt);
   const s = ownState(), st = ownStatus();
   const [fx, fy, fz] = forwardVector(s);
+  audio.engine(s.speed, input.boost, st.alive && !lobbyShown && !(paused && !net));
   const ahead = st.alive ? s.speed * acc : 0;
   let px = s.x + fx * ahead, py = s.y + fy * ahead, pz = s.z + fz * ahead;
   if (net) { px += net.correction.x; py += net.correction.y; pz += net.correction.z; }
   placeMesh(myMesh, px, py, pz, s, dt);
   myMesh.group.visible = st.alive && !(st.shield && Math.floor(now / 120) % 2 === 0);
-  if (myWasAlive && !st.alive) explosions.boom(px, py, pz);
+  if (myWasAlive && !st.alive && !lobbyShown) boom(px, py, pz);
   myWasAlive = st.alive;
   spawnTracers(-1, input.fire && st.alive && !paused, px, py, pz, s, dt);
 
@@ -378,7 +510,7 @@ function frame(now: number) {
     if (!m) { m = addPlaneMesh(o.color, o.bot ? 0xd94c4c : 0xf4ead5); meshes.set(o.id, m); }
     placeMesh(m, o.x, o.y, o.z, o, dt);
     m.group.visible = o.alive && !(o.shield && Math.floor(now / 120) % 2 === 0);
-    if (wasAlive.get(o.id) && !o.alive) explosions.boom(o.x, o.y, o.z);
+    if (wasAlive.get(o.id) && !o.alive) boom(o.x, o.y, o.z);
     wasAlive.set(o.id, o.alive);
     spawnTracers(o.id, o.firing && o.alive, o.x, o.y, o.z, o, dt);
     if (!o.alive) continue;
@@ -410,11 +542,18 @@ function frame(now: number) {
   tracers.update(dt);
   explosions.update(dt);
 
-  // Chase camera
-  const want = new THREE.Vector3(px - fx * 20, py - fy * 20 + 6, pz - fz * 20);
-  camPos.lerp(want, 1 - Math.exp(-6 * dt));
-  camera.position.copy(camPos);
-  lookAt.set(px + fx * 25, py + fy * 25 + 2, pz + fz * 25);
+  // Chase camera, or a slow fly-around of the island behind the joining screen
+  if (lobbyShown) {
+    const a = now / 20000;
+    camPos.set(Math.sin(a) * 1050, 320, Math.cos(a) * 1050);
+    camera.position.copy(camPos);
+    lookAt.set(0, 40, 0);
+  } else {
+    const want = new THREE.Vector3(px - fx * 20, py - fy * 20 + 6, pz - fz * 20);
+    camPos.lerp(want, 1 - Math.exp(-6 * dt));
+    camera.position.copy(camPos);
+    lookAt.set(px + fx * 25, py + fy * 25 + 2, pz + fz * 25);
+  }
   camera.lookAt(lookAt);
   camera.updateMatrixWorld();
 

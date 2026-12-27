@@ -24,6 +24,8 @@ class Bot {
   id = -1;
   roster: RosterMsg["players"] = [];
   botsOn: boolean | null = null;
+  phase = "";
+  timeLeft = 0;
   last: Snapshot | null = null;
   snapshots = 0;
   bytes = 0;
@@ -41,7 +43,7 @@ class Bot {
       if (!isBinary) {
         const m = JSON.parse(String(data));
         if (m.t === "welcome") this.id = m.id;
-        if (m.t === "roster") { this.roster = m.players; this.botsOn = m.bots; }
+        if (m.t === "roster") { this.roster = m.players; this.botsOn = m.bots; this.phase = m.phase; this.timeLeft = m.timeLeft; }
         return;
       }
       const buf = data as Buffer;
@@ -79,6 +81,8 @@ try {
   await sleep(400);
   assert.ok(a.id > 0, "A got an id");
   assert.equal(a.humans(), 1);
+  assert.equal(a.phase, "lobby", "a new room starts in the lobby");
+  assert.equal(a.last!.ownStatus!.alive, false, "you wait on the joining screen, not in the sky");
   assert.equal(a.last!.others.length, 0, "bots are off by default");
   assert.equal(a.botsOn, false, "roster says bots are off");
   a.ws.send(JSON.stringify({ t: "bots", on: true }));
@@ -92,7 +96,35 @@ try {
   assert.equal(a.humans(), 2, "A sees B join");
   assert.equal(c.humans(), 1, "rooms are separate");
   assert.equal(c.last!.others.length, 0, "the other room still has no bots");
+
+  // Ready up: the countdown waits for everyone
+  a.ws.send(JSON.stringify({ t: "ready", on: true }));
+  await sleep(300);
+  assert.equal(a.phase, "lobby", "one of two ready is not enough");
+  b.ws.send(JSON.stringify({ t: "ready", on: true }));
+  await sleep(300);
+  assert.equal(a.phase, "countdown", "everyone ready starts the countdown");
+  b.ws.send(JSON.stringify({ t: "ready", on: false }));
+  await sleep(300);
+  assert.equal(a.phase, "lobby", "un-readying cancels the countdown");
+  b.ws.send(JSON.stringify({ t: "ready", on: true }));
+  await sleep(3500);
+  assert.equal(a.phase, "match", "the match starts after the countdown");
+  assert.ok(a.last!.ownStatus!.alive, "A is flying");
   assert.equal(a.last!.others.length, 3, "a player replaced a bot");
+  assert.ok(a.timeLeft > 170 && a.timeLeft <= 180, `the match runs about 3 minutes (${a.timeLeft.toFixed(1)}s left)`);
+  // start prediction tracking fresh now that the plane is in the sky
+  for (const p of [a, b]) { p.predicted = null; p.pending = []; p.maxPredictionError = 0; p.errorSum = 0; p.errorCount = 0; p.snapshots = 0; }
+  await sleep(300);
+
+  // A newcomer mid-match waits until they jump in
+  const d = new Bot("room-one", "Dee");
+  await sleep(400);
+  assert.equal(d.last!.ownStatus!.alive, false, "a late joiner starts on the joining screen");
+  d.ws.send(JSON.stringify({ t: "jump_in" }));
+  await sleep(300);
+  assert.ok(d.last!.ownStatus!.alive, "jumping in puts them in the sky");
+  d.ws.close();
 
   // A turns hard right for 2 seconds at 30 inputs per second, B flies level
   const startYaw = a.predicted!.yaw;

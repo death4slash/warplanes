@@ -6,7 +6,7 @@
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
-    "test:mp": "node --import tsx test/multiplayer.test.ts"
+    "test:mp": "node --import tsx test/phases.test.ts && node --import tsx test/multiplayer.test.ts"
   },
   "dependencies": {
     "dotenv": "^18.0.10",
