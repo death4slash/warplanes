@@ -29,7 +29,9 @@ export class NetGame {
   predicted: PlaneState | null = null;
   status: OwnStatus = { health: 100, alive: true, shield: false, firing: false, respawnIn: 0 };
   /** Visual offset after a server correction; fades out so corrections don't snap. */
-  readonly correction = { x: 0, y: 0, z: 0 };
+  readonly correction = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 };
+  /** How far the last server corrections moved the predicted plane; the renderer shifts its previous step by this. */
+  readonly shift = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 };
   bytesIn = 0;
   onRoster?: (r: RosterEntry[]) => void;
   onClose?: (reason: string) => void;
@@ -111,9 +113,17 @@ export class NetGame {
         this.correction.x += before.x - s.x;
         this.correction.y += before.y - s.y;
         this.correction.z += before.z - s.z;
+        // Turning corrections fade too: in a hard turn a one-tick disagreement is a couple of
+        // degrees, which swings the crosshair and camera if it lands all at once.
+        this.shift.x += s.x - before.x; this.shift.y += s.y - before.y; this.shift.z += s.z - before.z;
+        this.shift.yaw += angleDiff(s.yaw, before.yaw); this.shift.pitch += s.pitch - before.pitch; this.shift.roll += angleDiff(s.roll, before.roll);
+        this.correction.yaw += angleDiff(before.yaw, s.yaw);
+        this.correction.pitch += before.pitch - s.pitch;
+        this.correction.roll += angleDiff(before.roll, s.roll);
         // A big jump (respawn, long stall) snaps instead of sliding across the map
-        if (Math.hypot(this.correction.x, this.correction.y, this.correction.z) > 40) {
+        if (Math.hypot(this.correction.x, this.correction.y, this.correction.z) > 40 || Math.abs(this.correction.yaw) > 0.6) {
           this.correction.x = this.correction.y = this.correction.z = 0;
+          this.correction.yaw = this.correction.pitch = this.correction.roll = 0;
         }
       }
       this.predicted = s;
@@ -134,6 +144,7 @@ export class NetGame {
   decayCorrection(dt: number) {
     const k = Math.exp(-7 * dt); // a gentler fade, so small corrections don't read as a jolt
     this.correction.x *= k; this.correction.y *= k; this.correction.z *= k;
+    this.correction.yaw *= k; this.correction.pitch *= k; this.correction.roll *= k;
   }
 
   /** Other planes, blended between the two snapshots around (now - delay). */
@@ -174,6 +185,8 @@ export class NetGame {
 }
 
 const lerp = (a: number, b: number, f: number) => a + (b - a) * f;
+/** Shortest signed angle from b to a. */
+const angleDiff = (a: number, b: number) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 function lerpAngle(a: number, b: number, f: number) {
   const d = Math.atan2(Math.sin(b - a), Math.cos(b - a));
   return a + d * f;

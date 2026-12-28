@@ -495,6 +495,11 @@ const camPos = new THREE.Vector3(practiceMe.state.x, practiceMe.state.y + 6, pra
 camera.position.copy(camPos);
 const lookAt = new THREE.Vector3();
 const camWant = new THREE.Vector3();
+const prevOwn = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 };
+let prevOwnValid = false;
+const drawOwn = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, speed: 0 };
+const lerpN = (a: number, b: number, f: number) => a + (b - a) * f;
+const lerpAngleN = (a: number, b: number, f: number) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * f;
 let last = performance.now(), acc = 0;
 // Online, the plane keeps flying on the server while the menu is open, so send a level stick
 const LEVEL: ShipInput = { turn: 0, pitch: 0, boost: false, quickTurn: false, fire: false };
@@ -506,9 +511,20 @@ function frame(now: number) {
   let first = true;
   const once = (): ShipInput => { const i = first ? input : { ...input, quickTurn: false }; first = false; return i; };
 
+  if (net) {
+    // a server correction moved the current step; move the previous one with it so blending stays seamless
+    const sh = net.shift;
+    prevOwn.x += sh.x; prevOwn.y += sh.y; prevOwn.z += sh.z; prevOwn.yaw += sh.yaw; prevOwn.pitch += sh.pitch; prevOwn.roll += sh.roll;
+    sh.x = sh.y = sh.z = sh.yaw = sh.pitch = sh.roll = 0;
+  }
   if (net || !paused) {
     acc += dt;
     while (acc >= DT) {
+      // remember where the plane was, so frames between steps can be drawn in between
+      const cur = ownState();
+      prevOwn.x = cur.x; prevOwn.y = cur.y; prevOwn.z = cur.z;
+      prevOwn.yaw = cur.yaw; prevOwn.pitch = cur.pitch; prevOwn.roll = cur.roll;
+      prevOwnValid = true;
       if (net) {
         net.tick(once());
       } else {
@@ -526,11 +542,23 @@ function frame(now: number) {
 
   // Own plane, nudged forward by the time since the last tick so it moves smoothly between steps
   updateLobby(now, dt);
-  const s = ownState(), st = ownStatus();
+  const sim = ownState(), st = ownStatus();
+  audio.engine(sim.speed, input.boost, st.alive && !lobbyShown && !(paused && !net));
+  // Draw the plane between its last two game steps (30 a second), so turns glide at any frame
+  // rate instead of stepping a couple of degrees at a time.
+  const alpha = Math.min(1, acc / DT);
+  const big = !prevOwnValid || Math.hypot(sim.x - prevOwn.x, sim.z - prevOwn.z) > 60; // respawn: no blending
+  const s = drawOwn;
+  s.speed = sim.speed;
+  s.x = big ? sim.x : lerpN(prevOwn.x, sim.x, alpha);
+  s.y = big ? sim.y : lerpN(prevOwn.y, sim.y, alpha);
+  s.z = big ? sim.z : lerpN(prevOwn.z, sim.z, alpha);
+  s.yaw = big ? sim.yaw : lerpAngleN(prevOwn.yaw, sim.yaw, alpha);
+  s.pitch = big ? sim.pitch : lerpN(prevOwn.pitch, sim.pitch, alpha);
+  s.roll = big ? sim.roll : lerpAngleN(prevOwn.roll, sim.roll, alpha);
+  if (net) { s.yaw += net.correction.yaw; s.pitch += net.correction.pitch; s.roll += net.correction.roll; }
   const [fx, fy, fz] = forwardVector(s);
-  audio.engine(s.speed, input.boost, st.alive && !lobbyShown && !(paused && !net));
-  const ahead = st.alive ? s.speed * acc : 0;
-  let px = s.x + fx * ahead, py = s.y + fy * ahead, pz = s.z + fz * ahead;
+  let px = s.x, py = s.y, pz = s.z;
   if (net) { px += net.correction.x; py += net.correction.y; pz += net.correction.z; }
   placeMesh(myMesh, px, py, pz, s, dt);
   myMesh.group.visible = st.alive && !(st.shield && Math.floor(now / 120) % 2 === 0);
