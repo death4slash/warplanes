@@ -8,6 +8,52 @@ type Note = number; // MIDI note number
 
 const midi = (n: Note) => 440 * Math.pow(2, (n - 69) / 12);
 
+function makeNoise(ctx: BaseAudioContext): AudioBuffer {
+  const len = ctx.sampleRate;
+  const b = ctx.createBuffer(1, len, ctx.sampleRate);
+  const d = b.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+  return b;
+}
+function synthNoise(ctx: BaseAudioContext, dest: AudioNode, noise: AudioBuffer, at: number, dur: number, gain: number, type: BiquadFilterType, freq: number, endFreq = freq, q = 1) {
+  const src = ctx.createBufferSource();
+  src.buffer = noise;
+  const filt = ctx.createBiquadFilter();
+  filt.type = type; filt.Q.value = q;
+  filt.frequency.setValueAtTime(freq, at);
+  filt.frequency.exponentialRampToValueAtTime(Math.max(30, endFreq), at + dur);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(gain, at);
+  g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+  src.connect(filt).connect(g).connect(dest);
+  src.start(at, Math.random() * 0.5, dur + 0.05);
+}
+function synthTone(ctx: BaseAudioContext, dest: AudioNode, at: number, dur: number, gain: number, type: OscillatorType, f0: number, f1 = f0) {
+  const o = ctx.createOscillator();
+  o.type = type;
+  o.frequency.setValueAtTime(f0, at);
+  if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), at + dur);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, at);
+  g.gain.exponentialRampToValueAtTime(gain, at + 0.005);
+  g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+  o.connect(g).connect(dest);
+  o.start(at);
+  o.stop(at + dur + 0.02);
+}
+
+/** Sounds that play often are rendered once into buffers, so a dogfight doesn't build hundreds of audio nodes a second. */
+const BAKED: Record<string, { dur: number; make: (c: BaseAudioContext, d: AudioNode, n: AudioBuffer) => void }> = {
+  gun: { dur: 0.12, make: (c, d, n) => { synthNoise(c, d, n, 0, 0.07, 0.35, "bandpass", 1800, 700, 0.9); synthTone(c, d, 0, 0.05, 0.12, "square", 180, 90); } },
+  hit: { dur: 0.1, make: (c, d) => synthTone(c, d, 0, 0.06, 0.12, "triangle", 1250, 1500) },
+  hurt: { dur: 0.18, make: (c, d, n) => { synthNoise(c, d, n, 0, 0.12, 0.45, "lowpass", 900, 200); synthTone(c, d, 0, 0.12, 0.2, "sine", 140, 70); } },
+  boom: { dur: 1.25, make: (c, d, n) => { synthNoise(c, d, n, 0, 1.1, 0.9, "lowpass", 2400, 60); synthTone(c, d, 0, 0.6, 0.5, "sine", 110, 35); } },
+  kick: { dur: 0.22, make: (c, d) => synthTone(c, d, 0, 0.18, 0.5, "sine", 150, 45) },
+  snare: { dur: 0.18, make: (c, d, n) => synthNoise(c, d, n, 0, 0.14, 0.22, "bandpass", 1800) },
+  hat: { dur: 0.06, make: (c, d, n) => synthNoise(c, d, n, 0, 0.04, 0.06, "highpass", 7000) },
+};
+const MAX_GUN_SOUNDS_PER_SEC = 24; // everyone's guns together
+
 /** A plane somebody else is flying, as heard from the camera. */
 export interface HeardPlane { id: number; x: number; y: number; z: number; vx: number; vy: number; vz: number }
 export interface Listener { x: number; y: number; z: number; vx: number; vy: number; vz: number; rx: number; ry: number; rz: number }
@@ -33,6 +79,9 @@ export class GameAudio {
   private engGain!: GainNode;
   // music
   private voices: Voice[] = [];
+  private baked: Record<string, AudioBuffer> = {};
+  private gunBudget = MAX_GUN_SOUNDS_PER_SEC;
+  private gunBudgetAt = 0;
   private musicTimer = 0;
   private nextNoteTime = 0;
   private step = 0;
@@ -101,6 +150,7 @@ export class GameAudio {
       this.voices.push({ id: -1, osc, filter, gain, pan });
     }
 
+    void this.bake(ctx.sampleRate);
     this.nextNoteTime = ctx.currentTime + 0.1;
     this.musicTimer = window.setInterval(() => this.scheduleMusic(), 50);
   }
@@ -157,6 +207,30 @@ export class GameAudio {
     for (const v of free) { v.id = -1; v.gain.gain.setTargetAtTime(0, t, 0.2); }
   }
 
+  private async bake(rate: number) {
+    for (const [name, b] of Object.entries(BAKED)) {
+      try {
+        const off = new OfflineAudioContext(1, Math.ceil(b.dur * rate), rate);
+        b.make(off, off.destination, makeNoise(off));
+        this.baked[name] = await off.startRendering();
+      } catch { /* fall back to building the sound live */ }
+    }
+  }
+
+  /** Play a baked sound: two audio nodes instead of six. Returns false if it isn't baked yet. */
+  private play(name: string, gain: number, bus: GainNode = this.sfxBus, at = this.ctx!.currentTime, rate = 1): boolean {
+    const buf = this.baked[name];
+    if (!buf) return false;
+    const src = this.ctx!.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+    const g = this.ctx!.createGain();
+    g.gain.value = gain;
+    src.connect(g).connect(bus);
+    src.start(at);
+    return true;
+  }
+
   // ---------- one-shots ----------
   private noiseBurst(at: number, dur: number, gain: number, type: BiquadFilterType, freq: number, endFreq = freq, q = 1) {
     const ctx = this.ctx!;
@@ -194,7 +268,14 @@ export class GameAudio {
     if (!this.ctx) return;
     const v = distance === 0 ? 1 : Math.max(0, 1 - distance / 650) * 0.6;
     if (v < 0.03) return;
-    const t = this.ctx.currentTime;
+    // cap how many gunshots play at once; your own always get through
+    const now = this.ctx.currentTime;
+    this.gunBudget = Math.min(MAX_GUN_SOUNDS_PER_SEC, this.gunBudget + (now - this.gunBudgetAt) * MAX_GUN_SOUNDS_PER_SEC);
+    this.gunBudgetAt = now;
+    if (distance !== 0 && this.gunBudget < 1) return;
+    this.gunBudget -= 1;
+    if (this.play("gun", v, this.sfxBus, now, 0.92 + Math.random() * 0.16)) return;
+    const t = now;
     this.noiseBurst(t, 0.07, 0.35 * v, "bandpass", 1800, 700, 0.9);
     this.tone(t, 0.05, 0.12 * v, "square", 180, 90);
   }
@@ -202,6 +283,7 @@ export class GameAudio {
   /** your bullets landed */
   hitConfirm() {
     if (!this.ctx) return;
+    if (this.play("hit", 1)) return;
     const t = this.ctx.currentTime;
     this.tone(t, 0.06, 0.12, "triangle", 1250, 1500);
   }
@@ -209,6 +291,7 @@ export class GameAudio {
   /** you got hit */
   hurt() {
     if (!this.ctx) return;
+    if (this.play("hurt", 1)) return;
     const t = this.ctx.currentTime;
     this.noiseBurst(t, 0.12, 0.45, "lowpass", 900, 200);
     this.tone(t, 0.12, 0.2, "sine", 140, 70);
@@ -217,6 +300,7 @@ export class GameAudio {
   explosion(distance: number) {
     if (!this.ctx) return;
     const v = Math.max(0.12, 1 - distance / 1200);
+    if (this.play("boom", v, this.sfxBus, this.ctx.currentTime, 0.9 + Math.random() * 0.2)) return;
     const t = this.ctx.currentTime;
     this.noiseBurst(t, 1.1, 0.9 * v, "lowpass", 2400, 60);
     this.tone(t, 0.6, 0.5 * v, "sine", 110, 35);
@@ -286,9 +370,11 @@ export class GameAudio {
   }
 
   private kick(t: number) {
+    if (this.play("kick", 1, this.musicBus, t)) return;
     this.tone(t, 0.18, 0.5, "sine", 150, 45, this.musicBus);
   }
   private snare(t: number) {
+    if (this.play("snare", 1, this.musicBus, t)) return;
     const ctx = this.ctx!;
     const src = ctx.createBufferSource();
     src.buffer = this.noise;
@@ -299,6 +385,7 @@ export class GameAudio {
     src.start(t, Math.random() * 0.5, 0.16);
   }
   private hat(t: number) {
+    if (this.play("hat", 1, this.musicBus, t)) return;
     const ctx = this.ctx!;
     const src = ctx.createBufferSource();
     src.buffer = this.noise;

@@ -64,6 +64,18 @@ function boom(x: number, y: number, z: number) {
 const tracers = new Tracers();
 const explosions = new Explosions();
 scene.add(tracers.mesh, explosions.group);
+// Prepare every shader now, so the first explosion or burst of fire doesn't freeze a frame
+{
+  const warm = addPlaneMeshEarly();
+  tracers.warmUp(true);
+  explosions.warmUp(true);
+  renderer.compile(scene, camera);
+  renderer.render(scene, camera);
+  tracers.warmUp(false);
+  explosions.warmUp(false);
+  scene.remove(warm);
+}
+function addPlaneMeshEarly() { const m = buildPlane(BOT_COLOR, 0xd94c4c); scene.add(m.group); return m.group; }
 
 // ---------- practice world (runs in this page when there's no game server) ----------
 setSimSeed(Date.now());
@@ -482,6 +494,7 @@ $("btn-settings").addEventListener("click", () => { helpEl.style.display = "bloc
 const camPos = new THREE.Vector3(practiceMe.state.x, practiceMe.state.y + 6, practiceMe.state.z + 20);
 camera.position.copy(camPos);
 const lookAt = new THREE.Vector3();
+const camWant = new THREE.Vector3();
 let last = performance.now(), acc = 0;
 // Online, the plane keeps flying on the server while the menu is open, so send a level stick
 const LEVEL: ShipInput = { turn: 0, pitch: 0, boost: false, quickTurn: false, fire: false };
@@ -590,8 +603,8 @@ function frame(now: number) {
     camera.position.copy(camPos);
     lookAt.set(0, 40, 0);
   } else {
-    const want = new THREE.Vector3(px - fx * 20, py - fy * 20 + 6, pz - fz * 20);
-    camPos.lerp(want, 1 - Math.exp(-6 * dt));
+    camWant.set(px - fx * 20, py - fy * 20 + 6, pz - fz * 20);
+    camPos.lerp(camWant, 1 - Math.exp(-6 * dt));
     camera.position.copy(camPos);
     lookAt.set(px + fx * 25, py + fy * 25 + 2, pz + fz * 25);
   }

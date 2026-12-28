@@ -10,7 +10,7 @@ import {
 } from "../../shared/protocol.ts";
 
 const DT = 1 / TICK_RATE;
-const MAX_QUEUED_INPUTS = 4; // drop old inputs if a client runs fast, to keep latency low
+const MAX_QUEUED_INPUTS = 6; // drop old inputs if a client runs fast; room for a short server hiccup
 const BOT_COLOR = 0x5a6f8c;
 
 interface Client {
@@ -189,8 +189,8 @@ export class Room {
     this.world.events.length = 0;
     if (rosterChanged) this.broadcastRoster();
 
-    // 30 Hz sim, 20 Hz snapshots: send on 2 of every 3 ticks
-    if (this.world.tick % 3 !== 0) this.sendSnapshots();
+    // one snapshot per tick: evenly spaced, so other planes move smoothly
+    this.sendSnapshots();
   }
 
   private sendSnapshots() {

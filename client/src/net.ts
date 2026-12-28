@@ -6,7 +6,8 @@ import {
   type HitMsg, type KillMsg, type OwnStatus, type Phase, type RemotePlane, type RosterMsg, type ServerJson,
 } from "../../shared/protocol.ts";
 
-const INTERP_DELAY_MS = 100; // draw other planes this far in the past, so there are two snapshots to blend
+const INTERP_DELAY_MS = 110; // draw other planes this far in the past, so there are two snapshots to blend
+const MAX_EXTRAPOLATE_MS = 200; // if snapshots run late, keep planes moving this long instead of freezing
 const DT = 1 / TICK_RATE;
 
 export type RosterEntry = RosterMsg["players"][number];
@@ -39,6 +40,9 @@ export class NetGame {
   private seq = 0;
   private pending: { seq: number; input: ShipInput }[] = [];
   private buffer: { t: number; planes: Map<number, RemotePlane> }[] = [];
+  private clockOffset: number | null = null;
+  private lastTick = -1;
+  private out: RemotePlane[] = [];
 
   constructor(url: string, room: string, name: string) {
     this.ws = new WebSocket(url);
@@ -83,7 +87,16 @@ export class NetGame {
     // Remote planes go into the interpolation buffer
     const planes = new Map<number, RemotePlane>();
     for (const p of snap.others) planes.set(p.id, p);
-    this.buffer.push({ t: performance.now(), planes });
+    // Time each snapshot by the server tick it was made on, mapped to this clock. Arrival
+    // times jitter with the network and the server; tick times are evenly spaced.
+    const now = performance.now();
+    const serverMs = snap.tick * (1000 / TICK_RATE);
+    const offset = now - serverMs;
+    // follow the fastest arrivals quickly, drift up slowly (handles clock drift and route changes)
+    this.clockOffset = this.clockOffset === null || offset < this.clockOffset ? offset : this.clockOffset + (offset - this.clockOffset) * 0.01;
+    if (this.buffer.length && snap.tick <= this.lastTick) return; // old or repeated
+    this.lastTick = snap.tick;
+    this.buffer.push({ t: serverMs + this.clockOffset, planes });
     while (this.buffer.length > 30) this.buffer.shift();
 
     if (snap.ownStatus) this.status = snap.ownStatus;
@@ -119,7 +132,7 @@ export class NetGame {
 
   /** Fade the correction offset; call every frame. */
   decayCorrection(dt: number) {
-    const k = Math.exp(-10 * dt);
+    const k = Math.exp(-7 * dt); // a gentler fade, so small corrections don't read as a jolt
     this.correction.x *= k; this.correction.y *= k; this.correction.z *= k;
   }
 
@@ -132,17 +145,26 @@ export class NetGame {
     while (i > 0 && b[i - 1].t > t) i--;
     const a = b[Math.max(0, i - 1)], c = b[i];
     const span = c.t - a.t;
-    const f = span > 0 ? Math.min(1, Math.max(0, (t - a.t) / span)) : 1;
-    const out: RemotePlane[] = [];
+    const f = span > 0 ? Math.max(0, (t - a.t) / span) : 1;
+    // past the newest snapshot (server running late): carry on along the flight path a little
+    const ahead = f > 1 ? Math.min(MAX_EXTRAPOLATE_MS, t - c.t) / 1000 : 0;
+    const out = this.out;
+    out.length = 0;
     for (const [id, pc] of c.planes) {
       const pa = a.planes.get(id);
       // don't slide across the map when a plane respawns
       if (!pa || !pa.alive || Math.hypot(pc.x - pa.x, pc.z - pa.z) > 60) { out.push(pc); continue; }
+      if (ahead > 0 && pc.alive) {
+        const cp = Math.cos(pc.pitch), d = pc.speed * ahead;
+        out.push({ ...pc, x: pc.x - Math.sin(pc.yaw) * cp * d, y: pc.y + Math.sin(pc.pitch) * d, z: pc.z - Math.cos(pc.yaw) * cp * d });
+        continue;
+      }
+      const g = Math.min(1, f);
       out.push({
         ...pc,
-        x: lerp(pa.x, pc.x, f), y: lerp(pa.y, pc.y, f), z: lerp(pa.z, pc.z, f),
-        yaw: lerpAngle(pa.yaw, pc.yaw, f), pitch: lerp(pa.pitch, pc.pitch, f),
-        roll: lerp(pa.roll, pc.roll, f),
+        x: lerp(pa.x, pc.x, g), y: lerp(pa.y, pc.y, g), z: lerp(pa.z, pc.z, g),
+        yaw: lerpAngle(pa.yaw, pc.yaw, g), pitch: lerp(pa.pitch, pc.pitch, g),
+        roll: lerp(pa.roll, pc.roll, g),
       });
     }
     return out;

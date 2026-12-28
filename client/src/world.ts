@@ -215,7 +215,9 @@ export function buildScenery(): THREE.Group {
 // ---------- tracers: one instanced mesh for every bullet on screen ----------
 export class Tracers {
   readonly mesh: THREE.InstancedMesh;
+  // a fixed pool: no new objects while bullets fly, so no garbage-collection hitches
   private items: { p: THREE.Vector3; v: THREE.Vector3; life: number }[] = [];
+  private live = 0;
   private m = new THREE.Matrix4();
   private q = new THREE.Quaternion();
   private s = new THREE.Vector3(1, 1, 1);
@@ -227,22 +229,35 @@ export class Tracers {
     this.mesh = new THREE.InstancedMesh(geo, new THREE.MeshBasicMaterial({ color: 0xffd36b }), max);
     this.mesh.count = 0;
     this.mesh.frustumCulled = false;
+    for (let i = 0; i < max; i++) this.items.push({ p: new THREE.Vector3(), v: new THREE.Vector3(), life: 0 });
   }
 
   spawn(x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number) {
-    if (this.items.length >= this.max) this.items.shift();
-    this.items.push({ p: new THREE.Vector3(x, y, z), v: new THREE.Vector3(vx, vy, vz), life });
+    if (this.live >= this.max) return;
+    const t = this.items[this.live++];
+    t.p.set(x, y, z); t.v.set(vx, vy, vz); t.life = life;
   }
 
   update(dt: number) {
-    this.items = this.items.filter((t) => (t.life -= dt) > 0);
-    this.items.forEach((t, i) => {
+    let n = 0;
+    for (let i = 0; i < this.live; i++) {
+      const t = this.items[i];
+      t.life -= dt;
+      if (t.life <= 0) continue;
       t.p.addScaledVector(t.v, dt);
       this.q.setFromUnitVectors(this.zAxis, this.dir.copy(t.v).normalize());
-      this.mesh.setMatrixAt(i, this.m.compose(t.p, this.q, this.s));
-    });
-    this.mesh.count = this.items.length;
+      this.mesh.setMatrixAt(n, this.m.compose(t.p, this.q, this.s));
+      if (n !== i) { const keep = this.items[n]; this.items[n] = t; this.items[i] = keep; }
+      n++;
+    }
+    this.live = n;
+    this.mesh.count = n;
     this.mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Show every effect once so the GPU prepares its shaders before the first dogfight. */
+  warmUp(on: boolean) {
+    if (on) { this.mesh.setMatrixAt(0, this.m.identity()); this.mesh.count = 1; } else this.mesh.count = this.live;
   }
 }
 
@@ -260,6 +275,11 @@ export class Explosions {
       this.group.add(ball, smoke);
       this.pool.push({ ball, smoke, t: 99 });
     }
+  }
+
+  /** Show every effect once so the GPU prepares its shaders before the first dogfight. */
+  warmUp(on: boolean) {
+    for (const e of this.pool) e.ball.visible = e.smoke.visible = on || e.t <= 2;
   }
 
   boom(x: number, y: number, z: number) {

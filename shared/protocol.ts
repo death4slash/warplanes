@@ -4,7 +4,7 @@ import { createPlane, WORLD, type PlaneState } from "./flight.ts";
 import type { ShipInput } from "./sim.ts";
 
 export const TICK_RATE = 30; // server simulation steps per second
-export const SNAPSHOT_RATE = 20; // snapshots per second
+export const SNAPSHOT_RATE = 30; // snapshots per second: one per tick, so they arrive evenly spaced
 export const MAX_PLAYERS = 10;
 /** Match flow: lobby (ready up) -> countdown -> match -> results -> lobby. Seconds. */
 export const COUNTDOWN_SECONDS = 3;
