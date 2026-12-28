@@ -322,6 +322,8 @@ try {
   const saved = JSON.parse(localStorage.getItem("hp-steering") ?? "null");
   if (saved && typeof saved.sensitivity === "number") controls.settings.sensitivity = saved.sensitivity;
   if (saved && typeof saved.invertPitch === "boolean") controls.settings.invertPitch = saved.invertPitch;
+  if (saved && typeof saved.tiltFlip === "boolean") controls.settings.tiltFlip = saved.tiltFlip;
+  if (saved && saved.tilt === true && controls.isTouch) void controls.setTilt(true);
 } catch { /* storage may be blocked */ }
 sensEl.value = String(controls.settings.sensitivity);
 invertEl.checked = controls.settings.invertPitch;
@@ -335,6 +337,30 @@ function saveSettings() {
 saveSettings();
 sensEl.addEventListener("input", saveSettings);
 invertEl.addEventListener("change", saveSettings);
+
+// Tilt steering (phones)
+const tiltEl = $("tilt") as HTMLInputElement, tiltFlipEl = $("tilt-flip") as HTMLInputElement, tiltNote = $("tilt-note");
+tiltEl.checked = controls.settings.tilt;
+tiltFlipEl.checked = controls.settings.tiltFlip;
+const TILT_NOTES: Record<string, string> = {
+  off: "",
+  waiting: "Waiting for tilt data… On iPhone, tap anywhere and allow motion access.",
+  on: "Hold the phone the way you like to fly, then tap Recenter.",
+  denied: "Motion access was turned down, so the thumb stick stays on. You can allow it in your phone's settings for Discord.",
+  unavailable: "This phone or app isn't sharing tilt data, so the thumb stick stays on.",
+};
+controls.onTiltState = (s) => {
+  tiltNote.textContent = TILT_NOTES[s] ?? "";
+  if (s === "denied" || s === "unavailable") { tiltEl.checked = false; controls.settings.tilt = false; saveSettings(); }
+};
+tiltEl.addEventListener("change", () => {
+  void controls.setTilt(tiltEl.checked).then(saveSettings);
+  saveSettings();
+});
+tiltFlipEl.addEventListener("change", () => { controls.settings.tiltFlip = tiltFlipEl.checked; saveSettings(); });
+const recenter = () => { controls.recenterTilt(); audio.click(); };
+$("tilt-center").addEventListener("click", recenter);
+$("btn-center").addEventListener("click", recenter);
 // Bots: off by default. Online it's one switch for the whole room; offline it's just this page.
 const botsEl = $("bots") as HTMLInputElement;
 botsEl.checked = false;
@@ -393,6 +419,7 @@ function updateLobby(now: number, dt: number) {
   // sounds on phase changes
   if (phase !== lastPhase) {
     if (phase === "results") audio.fanfare();
+    if (phase === "match") controls.recenterTilt(); // fly straight from however you're holding the phone
     lastPhase = phase;
     lastCount = -1;
   }

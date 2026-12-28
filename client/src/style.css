@@ -91,3 +91,13 @@ body.mouse-aim, body.mouse-aim canvas { cursor: none; }
 #help { z-index: 6; }
 #timer { position: fixed; top: calc(8px + var(--sat)); left: 50%; transform: translateX(-50%); color: #fff; font-weight: 800; font-size: 20px; text-shadow: 0 1px 3px rgba(0,0,0,.6); display: none; }
 #timer.low { color: #ff6a5a; }
+
+/* ---------- tilt steering ---------- */
+.touch-only { display: none; }
+body.touch .touch-only { display: block; }
+body.touch .tilt-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tilt-row label { display: flex; align-items: center; gap: 6px; }
+#help .tilt-row button, #tilt-center { margin: 0; padding: 6px 12px; font-size: 13px; background: #3f4f63; color: #fff; }
+#tilt-note { font-size: 12px; color: #ffd27a; min-height: 0; margin: -2px 0 6px; }
+#btn-center { display: none; }
+body.touch.tilt #btn-center { display: block; position: absolute; top: calc(44px + var(--sat)); right: calc(8px + var(--sar)); pointer-events: auto; padding: 6px 10px; border: 0; border-radius: 8px; background: rgba(10,25,40,.6); color: #fff; font-size: 13px; }
