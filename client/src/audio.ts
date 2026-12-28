@@ -313,6 +313,37 @@ export class GameAudio {
     [76, 79, 84].forEach((n, i) => this.tone(t + i * 0.07, 0.18, 0.12, "square", midi(n)));
   }
 
+  /** a killstreak reward */
+  reward() {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    [67, 71, 74, 79].forEach((n, i) => this.tone(t + i * 0.06, 0.2, 0.13, "square", midi(n)));
+  }
+
+  pickup(kind: "heal" | "shield") {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const notes = kind === "heal" ? [72, 79, 84] : [64, 71, 76, 83];
+    notes.forEach((n, i) => this.tone(t + i * 0.05, 0.16, 0.12, "triangle", midi(n)));
+  }
+
+  /** two planes touching */
+  bump() {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    this.noiseBurst(t, 0.35, 0.8, "lowpass", 1600, 120);
+    this.tone(t, 0.3, 0.35, "square", 90, 40);
+  }
+
+  /** distance in metres; 0 for your own launch */
+  missileLaunch(distance = 0) {
+    if (!this.ctx) return;
+    const v = distance === 0 ? 1 : Math.max(0.15, 1 - distance / 800);
+    const t = this.ctx.currentTime;
+    this.noiseBurst(t, 0.9, 0.5 * v, "bandpass", 600, 2600, 1.5);
+    this.tone(t, 0.5, 0.12 * v, "sawtooth", 220, 660);
+  }
+
   countdownBeep(final: boolean) {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;

@@ -49,7 +49,7 @@ export class Room {
 
   get humanCount() { return this.clients.size; }
 
-  join(socket: WebSocket, name: string): Client | null {
+  join(socket: WebSocket, name: string, touch = false): Client | null {
     if (this.humanCount >= MAX_PLAYERS) return null;
     // a real player replaces a bot
     const bot = [...this.world.pilots.values()].find((p) => p.bot);
@@ -58,12 +58,14 @@ export class Room {
     const color = PLANE_COLORS.find((c) => !used.has(c)) ?? PLANE_COLORS[this.clients.size % PLANE_COLORS.length];
     const pilot = this.world.addPilot(name.slice(0, 32), color, false);
     if (!pilot.name) pilot.name = `Pilot ${pilot.id}`;
+    pilot.touch = touch;
     this.world.bench(pilot); // everyone starts on the joining screen
     const client: Client = { pilot, socket, queue: [], lastInput: IDLE_INPUT, ackSeq: 0, lastSeq: null, ready: false };
     this.clients.set(pilot.id, client);
     this.fillBots();
     this.checkReady(); // a newcomer who isn't ready yet holds back a countdown
     this.sendJson(socket, { t: "welcome", id: pilot.id, room: this.id });
+    this.sendJson(socket, this.pickupsMsg());
     this.broadcastRoster();
     return client;
   }
@@ -173,6 +175,7 @@ export class Room {
     this.advancePhase();
 
     let rosterChanged = false;
+    let pickupsChanged = false;
     for (const e of this.world.events) {
       if (e.type === "hit") {
         const msg: ServerJson = { t: "hit", by: e.shooter, target: e.target, health: e.health };
@@ -184,8 +187,22 @@ export class Room {
         const msg: ServerJson = { t: "kill", killer: e.killer, victim: e.victim, cause: e.cause };
         for (const c of this.clients.values()) this.sendJson(c.socket, msg);
         rosterChanged = true;
+      } else if (e.type === "collision") {
+        for (const id of [e.a, e.b]) { const c = this.clients.get(id); if (c) this.sendJson(c.socket, { t: "bump" }); }
+      } else if (e.type === "missile_fired") {
+        const msg: ServerJson = { t: "missile", owner: e.owner, target: e.target };
+        for (const id of new Set([e.owner, e.target])) { const c = this.clients.get(id); if (c) this.sendJson(c.socket, msg); }
+      } else if (e.type === "reward") {
+        const c = this.clients.get(e.id);
+        if (c) this.sendJson(c.socket, { t: "reward", kind: e.kind });
+      } else if (e.type === "pickup") {
+        const c = this.clients.get(e.pilot);
+        if (c) this.sendJson(c.socket, { t: "picked", kind: e.kind });
+      } else if (e.type === "pickups_changed") {
+        pickupsChanged = true;
       }
     }
+    if (pickupsChanged) this.broadcastPickups();
     this.world.events.length = 0;
     if (rosterChanged) this.broadcastRoster();
 
@@ -196,14 +213,25 @@ export class Room {
   private sendSnapshots() {
     const all = [...this.world.pilots.values()];
     const status = (p: Pilot) => ({ health: p.health, alive: p.alive, shield: p.shield > 0, firing: p.firing });
+    const missiles = this.world.missiles.map((m) => ({ id: m.id, x: m.x, y: m.y, z: m.z }));
     for (const c of this.clients.values()) {
       if (c.socket.readyState !== c.socket.OPEN) continue;
       const me = c.pilot;
       const others = all.filter((o) => o.id !== me.id && !o.benched).map((o) => ({ id: o.id, s: o.state, st: status(o) }));
-      const buf = encodeSnapshot(this.world.tick, c.ackSeq, { s: me.state, st: { ...status(me), respawnIn: Math.max(0, me.respawnIn) } }, others);
+      const own = { ...status(me), respawnIn: Math.max(0, me.respawnIn), missiles: me.missiles, overdrive: me.overdrive, streak: me.streak };
+      const buf = encodeSnapshot(this.world.tick, c.ackSeq, { s: me.state, st: own }, others, missiles);
       this.bytesSent += buf.byteLength;
       c.socket.send(buf);
     }
+  }
+
+  private pickupsMsg(): ServerJson {
+    return { t: "pickups", list: this.world.pickups.map((k) => ({ id: k.id, kind: k.kind, x: k.x, y: k.y, z: k.z, active: k.active })) };
+  }
+
+  private broadcastPickups() {
+    const msg = this.pickupsMsg();
+    for (const c of this.clients.values()) this.sendJson(c.socket, msg);
   }
 
   private broadcastRoster() {

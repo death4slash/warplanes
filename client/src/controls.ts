@@ -46,6 +46,8 @@ export class Controls {
   private fireHeld = false;
   private mouseFire = false;
   private quickTurnQueued = false;
+  private missileQueued = false;
+  private missileBtn = document.getElementById("btn-missile") as HTMLButtonElement;
   settings: SteeringSettings = { sensitivity: 0.8, invertPitch: false, tilt: false, tiltFlip: false };
   tiltState: TiltState = "off";
   onTiltState?: (s: TiltState) => void;
@@ -80,6 +82,7 @@ export class Controls {
     window.addEventListener("keydown", (e) => {
       this.keys.add(e.code);
       if (e.code === "KeyE" || e.code === "KeyQ") this.quickTurnQueued = true;
+      if (e.code === "KeyF" || e.code === "KeyR") this.missileQueued = true;
     });
     window.addEventListener("keyup", (e) => this.keys.delete(e.code));
 
@@ -92,6 +95,7 @@ export class Controls {
     hold(this.boostBtn, (v) => (this.boostHeld = v));
     hold(this.fireBtn, (v) => (this.fireHeld = v));
     this.turnBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); this.quickTurnQueued = true; });
+    this.missileBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); this.missileQueued = true; });
     document.addEventListener("contextmenu", (e) => e.preventDefault());
   }
 
@@ -219,6 +223,12 @@ export class Controls {
     };
   }
 
+  /** Show the missile button with how many are ready. */
+  setMissiles(n: number) {
+    this.missileBtn.style.display = n > 0 ? "" : "none";
+    this.missileBtn.textContent = n > 1 ? `MISSILE ×${n}` : "MISSILE";
+  }
+
   setQuickTurnReady(ready: boolean) {
     this.turnBtn.disabled = !ready;
   }
@@ -255,9 +265,11 @@ export class Controls {
       pitch,
       boost: this.boostHeld || k.has("ShiftLeft") || k.has("ShiftRight"),
       quickTurn: this.quickTurnQueued,
+      missile: this.missileQueued,
       fire: this.fireHeld || this.mouseFire || k.has("Space"),
     };
     this.quickTurnQueued = false;
+    this.missileQueued = false;
     return input;
   }
 }

@@ -1,7 +1,7 @@
 // Wire format between browser and game server. Binary for the hot path
 // (inputs and snapshots), JSON for rare messages (join, roster).
 import { createPlane, WORLD, type PlaneState } from "./flight.ts";
-import type { ShipInput } from "./sim.ts";
+import type { KillCause, PickupKind, ShipInput } from "./sim.ts";
 
 export const TICK_RATE = 30; // server simulation steps per second
 export const SNAPSHOT_RATE = 30; // snapshots per second: one per tick, so they arrive evenly spaced
@@ -17,7 +17,7 @@ export const MSG_INPUT = 1;
 export const MSG_SNAPSHOT = 2;
 
 // ---------- JSON messages ----------
-export interface JoinMsg { t: "join"; room: string; name: string }
+export interface JoinMsg { t: "join"; room: string; name: string; touch?: boolean }
 export interface WelcomeMsg { t: "welcome"; id: number; room: string }
 export interface RosterMsg {
   t: "roster";
@@ -37,8 +37,18 @@ export interface JumpInMsg { t: "jump_in" }
 /** Sent to the shooter and the plane that was hit. */
 export interface HitMsg { t: "hit"; by: number; target: number; health: number }
 /** Sent to everyone in the room. killer is -1 for a crash with nobody to credit. */
-export interface KillMsg { t: "kill"; killer: number; victim: number; cause: "shot" | "crash" }
-export type ServerJson = WelcomeMsg | RosterMsg | FullMsg | HitMsg | KillMsg;
+export interface KillMsg { t: "kill"; killer: number; victim: number; cause: KillCause }
+/** Where the heal and shield orbs are; sent when one is taken or comes back. */
+export interface PickupsMsg { t: "pickups"; list: { id: number; kind: PickupKind; x: number; y: number; z: number; active: boolean }[] }
+/** To the pilot who grabbed a pickup. */
+export interface PickedMsg { t: "picked"; kind: PickupKind }
+/** To the pilot who earned a killstreak reward. */
+export interface RewardMsg { t: "reward"; kind: "missile" | "overdrive" }
+/** To both planes in a mid-air collision. */
+export interface BumpMsg { t: "bump" }
+/** To the shooter and the plane a missile is chasing. */
+export interface MissileMsg { t: "missile"; owner: number; target: number }
+export type ServerJson = WelcomeMsg | RosterMsg | FullMsg | HitMsg | KillMsg | PickupsMsg | PickedMsg | RewardMsg | BumpMsg | MissileMsg;
 
 // ---------- input: 6 bytes ----------
 export function encodeInput(seq: number, input: ShipInput): ArrayBuffer {
@@ -48,7 +58,7 @@ export function encodeInput(seq: number, input: ShipInput): ArrayBuffer {
   v.setUint16(1, seq & 0xffff);
   v.setInt8(3, Math.round(clamp1(input.turn) * 127));
   v.setInt8(4, Math.round(clamp1(input.pitch) * 127));
-  v.setUint8(5, (input.boost ? 1 : 0) | (input.quickTurn ? 2 : 0) | (input.fire ? 4 : 0));
+  v.setUint8(5, (input.boost ? 1 : 0) | (input.quickTurn ? 2 : 0) | (input.fire ? 4 : 0) | (input.missile ? 8 : 0));
   return b;
 }
 
@@ -64,6 +74,7 @@ export function decodeInput(buf: ArrayBuffer | Uint8Array): { seq: number; input
       boost: (flags & 1) !== 0,
       quickTurn: (flags & 2) !== 0,
       fire: (flags & 4) !== 0,
+      missile: (flags & 8) !== 0,
     },
   };
 }
@@ -79,13 +90,15 @@ const OWN_FIELDS = [
   "x", "y", "z", "yaw", "pitch", "roll", "speed", "boostMeter",
   "quickTurnCooldown", "quickTurnLeft", "quickTurnDir", "turnCmd", "pitchCmd",
 ] as const;
-const OWN_BYTES = OWN_FIELDS.length * 4 + 3;
+const OWN_BYTES = OWN_FIELDS.length * 4 + 6;
+const MISSILE_BYTES = 8;
 const OTHER_BYTES = 16;
 export const FLAG_ALIVE = 1, FLAG_SHIELD = 2, FLAG_FIRING = 4;
 
 /** What the snapshot carries about a plane besides its flight state. */
 export interface PlaneStatus { health: number; alive: boolean; shield: boolean; firing: boolean }
-export interface OwnStatus extends PlaneStatus { respawnIn: number }
+export interface OwnStatus extends PlaneStatus { respawnIn: number; missiles: number; overdrive: number; streak: number }
+export interface RemoteMissile { id: number; x: number; y: number; z: number }
 const flagsOf = (st: PlaneStatus) => (st.alive ? FLAG_ALIVE : 0) | (st.shield ? FLAG_SHIELD : 0) | (st.firing ? FLAG_FIRING : 0);
 const statusOf = (health: number, f: number): PlaneStatus => ({ health, alive: (f & FLAG_ALIVE) !== 0, shield: (f & FLAG_SHIELD) !== 0, firing: (f & FLAG_FIRING) !== 0 });
 const HALF = WORLD.size / 2 + 200; // position range +-1500 m
@@ -93,12 +106,14 @@ const Y_MAX = 1000;
 const TAU = Math.PI * 2;
 
 export interface RemotePlane extends PlaneStatus { id: number; x: number; y: number; z: number; yaw: number; pitch: number; roll: number; speed: number }
-export interface Snapshot { tick: number; ackSeq: number; own: PlaneState | null; ownStatus: OwnStatus | null; others: RemotePlane[] }
+export interface Snapshot { tick: number; ackSeq: number; own: PlaneState | null; ownStatus: OwnStatus | null; others: RemotePlane[]; missiles: RemoteMissile[] }
 
 export function encodeSnapshot(
   tick: number, ackSeq: number, own: { s: PlaneState; st: OwnStatus } | null, others: { id: number; s: PlaneState; st: PlaneStatus }[],
+  missiles: RemoteMissile[] = [],
 ): ArrayBuffer {
-  const b = new ArrayBuffer(8 + (own ? OWN_BYTES : 0) + others.length * OTHER_BYTES);
+  const ms = missiles.slice(0, 255);
+  const b = new ArrayBuffer(8 + (own ? OWN_BYTES : 0) + others.length * OTHER_BYTES + 1 + ms.length * MISSILE_BYTES);
   const v = new DataView(b);
   v.setUint8(0, MSG_SNAPSHOT);
   v.setUint32(1, tick >>> 0);
@@ -110,7 +125,10 @@ export function encodeSnapshot(
     v.setUint8(o, Math.round(clamp(own.st.health, 0, 255)));
     v.setUint8(o + 1, flagsOf(own.st));
     v.setUint8(o + 2, Math.round(clamp(own.st.respawnIn * 10, 0, 255)));
-    o += 3;
+    v.setUint8(o + 3, clamp(own.st.missiles, 0, 255));
+    v.setUint8(o + 4, Math.round(clamp(own.st.overdrive * 10, 0, 255)));
+    v.setUint8(o + 5, clamp(own.st.streak, 0, 255));
+    o += 6;
   }
   for (const { id, s, st } of others) {
     v.setUint8(o, id);
@@ -125,6 +143,15 @@ export function encodeSnapshot(
     v.setUint8(o + 15, flagsOf(st));
     o += OTHER_BYTES;
   }
+  v.setUint8(o, ms.length);
+  o += 1;
+  for (const m of ms) {
+    v.setUint16(o, m.id & 0xffff);
+    v.setInt16(o + 2, q16(m.x / HALF));
+    v.setUint16(o + 4, Math.round(clamp(m.y / Y_MAX, 0, 1) * 65535));
+    v.setInt16(o + 6, q16(m.z / HALF));
+    o += MISSILE_BYTES;
+  }
   return b;
 }
 
@@ -134,15 +161,21 @@ export function decodeSnapshot(buf: ArrayBuffer | Uint8Array): Snapshot | null {
   const countByte = v.getUint8(7);
   const hasOwn = (countByte & 0x80) !== 0;
   const count = countByte & 0x7f;
-  if (v.byteLength !== 8 + (hasOwn ? OWN_BYTES : 0) + count * OTHER_BYTES) return null;
+  const base = 8 + (hasOwn ? OWN_BYTES : 0) + count * OTHER_BYTES;
+  if (v.byteLength < base + 1) return null;
+  const mCount = v.getUint8(base);
+  if (v.byteLength !== base + 1 + mCount * MISSILE_BYTES) return null;
   let o = 8;
   let own: PlaneState | null = null;
   let ownStatus: OwnStatus | null = null;
   if (hasOwn) {
     own = createPlane();
     for (const f of OWN_FIELDS) { own[f] = v.getFloat32(o); o += 4; }
-    ownStatus = { ...statusOf(v.getUint8(o), v.getUint8(o + 1)), respawnIn: v.getUint8(o + 2) / 10 };
-    o += 3;
+    ownStatus = {
+      ...statusOf(v.getUint8(o), v.getUint8(o + 1)), respawnIn: v.getUint8(o + 2) / 10,
+      missiles: v.getUint8(o + 3), overdrive: v.getUint8(o + 4) / 10, streak: v.getUint8(o + 5),
+    };
+    o += 6;
   }
   const others: RemotePlane[] = [];
   for (let i = 0; i < count; i++) {
@@ -159,7 +192,18 @@ export function decodeSnapshot(buf: ArrayBuffer | Uint8Array): Snapshot | null {
     });
     o += OTHER_BYTES;
   }
-  return { tick: v.getUint32(1), ackSeq: v.getUint16(5), own, ownStatus, others };
+  o += 1;
+  const missiles: RemoteMissile[] = [];
+  for (let i = 0; i < mCount; i++) {
+    missiles.push({
+      id: v.getUint16(o),
+      x: (v.getInt16(o + 2) / 32767) * HALF,
+      y: (v.getUint16(o + 4) / 65535) * Y_MAX,
+      z: (v.getInt16(o + 6) / 32767) * HALF,
+    });
+    o += MISSILE_BYTES;
+  }
+  return { tick: v.getUint32(1), ackSeq: v.getUint16(5), own, ownStatus, others, missiles };
 }
 
 /** Is sequence number a newer than b, allowing for 16-bit wraparound? */

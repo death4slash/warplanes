@@ -101,3 +101,12 @@ body.touch .tilt-row { display: flex; align-items: center; justify-content: spac
 #tilt-note { font-size: 12px; color: #ffd27a; min-height: 0; margin: -2px 0 6px; }
 #btn-center { display: none; }
 body.touch.tilt #btn-center { display: block; position: absolute; top: calc(44px + var(--sat)); right: calc(8px + var(--sar)); pointer-events: auto; padding: 6px 10px; border: 0; border-radius: 8px; background: rgba(10,25,40,.6); color: #fff; font-size: 13px; }
+
+/* ---------- killstreaks, pickups ---------- */
+#buttons #btn-missile { background: rgba(255,120,40,.55); border-color: #ffd27a; font-size: 12px; }
+#weapons { position: fixed; top: calc(36px + var(--sat)); left: 50%; transform: translateX(-50%); color: #fff; font-weight: 700; font-size: 14px; text-shadow: 0 1px 3px rgba(0,0,0,.7); white-space: nowrap; }
+#weapons .od { color: #ff9a3a; }
+#weapons .ms { color: #ffd27a; }
+#toast { position: fixed; top: 30%; left: 50%; transform: translateX(-50%); color: #fff; font-weight: 900; font-size: 22px; text-shadow: 0 2px 6px rgba(0,0,0,.7); opacity: 0; transition: opacity .25s; pointer-events: none; text-align: center; }
+#toast.show { opacity: 1; }
+#toast.warn { color: #ff6a5a; }

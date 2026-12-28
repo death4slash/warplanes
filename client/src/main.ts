@@ -5,10 +5,10 @@
 import "./style.css";
 import * as THREE from "three";
 import { forwardVector, type PlaneState } from "../../shared/flight.ts";
-import { COMBAT, World, setSimSeed, type ShipInput } from "../../shared/sim.ts";
+import { COMBAT, World, setSimSeed, type GameEvent, type KillCause, type ShipInput } from "../../shared/sim.ts";
 import { MAX_PLAYERS, TICK_RATE, type OwnStatus } from "../../shared/protocol.ts";
 import { Controls } from "./controls";
-import { buildClouds, buildPlane, buildScenery, buildTerrain, buildWater, Explosions, Tracers } from "./world";
+import { buildBubble, buildClouds, buildMissile, buildPickup, buildPlane, buildScenery, buildTerrain, buildWater, Explosions, Smoke, Tracers } from "./world";
 import { connectDiscord, inDiscord } from "./discord";
 import { NetGame, socketUrl } from "./net";
 import { GameAudio } from "./audio";
@@ -63,17 +63,23 @@ function boom(x: number, y: number, z: number) {
 
 const tracers = new Tracers();
 const explosions = new Explosions();
-scene.add(tracers.mesh, explosions.group);
+const smoke = new Smoke();
+scene.add(tracers.mesh, explosions.group, smoke.mesh);
 // Prepare every shader now, so the first explosion or burst of fire doesn't freeze a frame
 {
   const warm = addPlaneMeshEarly();
   tracers.warmUp(true);
   explosions.warmUp(true);
+  smoke.warmUp(true);
+  const extras = [buildMissile(), buildPickup("heal"), buildPickup("shield"), buildBubble()];
+  extras[3].visible = true;
+  scene.add(...extras);
   renderer.compile(scene, camera);
   renderer.render(scene, camera);
   tracers.warmUp(false);
   explosions.warmUp(false);
-  scene.remove(warm);
+  smoke.warmUp(false);
+  scene.remove(warm, ...extras);
 }
 function addPlaneMeshEarly() { const m = buildPlane(BOT_COLOR, 0xd94c4c); scene.add(m.group); return m.group; }
 
@@ -81,6 +87,7 @@ function addPlaneMeshEarly() { const m = buildPlane(BOT_COLOR, 0xd94c4c); scene.
 setSimSeed(Date.now());
 const practice = new World();
 const practiceMe = practice.addPilot("You", MY_COLOR, false);
+practiceMe.touch = controls.isTouch;
 function setPracticeBots(on: boolean) {
   for (const p of [...practice.pilots.values()]) if (p.bot) practice.removePilot(p.id);
   if (on) for (let i = 0; i < 3; i++) { const b = practice.addPilot("", BOT_COLOR, true); b.name = `Bot ${b.id}`; }
@@ -101,7 +108,10 @@ function ownState(): PlaneState { return net?.predicted ?? practiceMe.state; }
 function ownStatus(): OwnStatus {
   if (net) return net.status;
   const p = practiceMe;
-  return { health: p.health, alive: p.alive, shield: p.shield > 0, firing: p.firing, respawnIn: Math.max(0, p.respawnIn) };
+  return {
+    health: p.health, alive: p.alive, shield: p.shield > 0, firing: p.firing, respawnIn: Math.max(0, p.respawnIn),
+    missiles: p.missiles, overdrive: p.overdrive, streak: p.streak,
+  };
 }
 function others(now: number): PlaneView[] {
   if (net) {
@@ -122,11 +132,12 @@ function scores(): ScoreRow[] {
 const nameOf = (id: number) => (id === myId() ? "You" : scores().find((p) => p.id === id)?.name ?? "someone");
 
 // ---------- plane meshes ----------
-interface Mesh3D { group: THREE.Group; prop: THREE.Mesh; color: number }
+interface Mesh3D { group: THREE.Group; prop: THREE.Mesh; color: number; bubble: THREE.Mesh }
 function addPlaneMesh(body: number, trim: number): Mesh3D {
   const m = buildPlane(body, trim);
-  scene.add(m.group);
-  return { ...m, color: body };
+  const bubble = buildBubble();
+  scene.add(m.group, bubble);
+  return { ...m, color: body, bubble };
 }
 function placeMesh(m: Mesh3D, x: number, y: number, z: number, s: { yaw: number; pitch: number; roll: number }, dt: number) {
   m.group.position.set(x, y, z);
@@ -170,13 +181,21 @@ function onHit(by: number, target: number) {
   if (by === myId()) { hitFlashUntil = now + 120; audio.hitConfirm(); }
   if (target === myId()) { hurtFlashUntil = now + 250; audio.hurt(); }
 }
-function onKill(killer: number, victim: number, cause: "shot" | "crash") {
+function onKill(killer: number, victim: number, cause: KillCause) {
   const v = nameOf(victim);
-  const text = cause === "crash" && killer < 0 ? `${v} crashed` : `${nameOf(killer)} shot down ${v}`;
+  const text = cause === "crash" && killer < 0 ? `${v} crashed`
+    : cause === "collision" ? `${v} collided with ${nameOf(killer)}`
+    : cause === "missile" ? `${nameOf(killer)} hit ${v} with a missile`
+    : `${nameOf(killer)} shot down ${v}`;
   feed.push({ text, at: performance.now() });
   if (feed.length > 4) feed.shift();
   if (killer === myId() && victim !== myId()) audio.killChime();
-  if (victim === myId()) lastKiller = cause === "crash" && killer < 0 ? "" : nameOf(killer);
+  if (victim === myId()) {
+    lastKiller = cause === "crash" && killer < 0 ? "You crashed"
+      : cause === "collision" ? `You collided with ${nameOf(killer)}`
+      : cause === "missile" ? `Hit by ${nameOf(killer)}'s missile`
+      : `Shot down by ${nameOf(killer)}`;
+  }
 }
 
 const markerLayer = $("markers");
@@ -221,7 +240,13 @@ function updateHud(now: number, dt: number) {
   statusEl.textContent = modeText;
 
   deathEl.style.display = st.alive || lobbyShown ? "none" : "block";
-  if (!st.alive) deathEl.textContent = `${lastKiller ? `Shot down by ${lastKiller}` : "You crashed"} · back in ${st.respawnIn.toFixed(1)}s`;
+  if (!st.alive) deathEl.textContent = `${lastKiller || "You crashed"} · back in ${st.respawnIn.toFixed(1)}s`;
+  controls.setMissiles(st.alive ? st.missiles : 0);
+  const w: string[] = [];
+  if (st.missiles > 0) w.push(`<span class="ms">Missile ×${st.missiles} (${controls.isTouch ? "tap MISSILE" : "press F"})</span>`);
+  if (st.overdrive > 0) w.push(`<span class="od">Gun overdrive ${st.overdrive.toFixed(0)}s</span>`);
+  else if (st.streak > 0) w.push(`Streak ${st.streak}`);
+  weaponsEl.innerHTML = st.alive && !lobbyShown ? w.join(" · ") : "";
   vignette.style.opacity = now < hurtFlashUntil ? "1" : "0";
   crosshair.classList.toggle("hit", now < hitFlashUntil);
 
@@ -278,7 +303,7 @@ async function goOnline() {
 
   modeText = "Looking for the game server…";
   let n: NetGame;
-  try { n = new NetGame(socketUrl(discord), room, name); }
+  try { n = new NetGame(socketUrl(discord), room, name, controls.isTouch); }
   catch { modeText = "Practice mode (no game server)"; return; }
 
   const describe = () => {
@@ -288,6 +313,12 @@ async function goOnline() {
   n.onRoster = () => { describe(); botsEl.checked = n.bots; };
   n.onHit = (m) => onHit(m.by, m.target);
   n.onKill = (m) => onKill(m.killer, m.victim, m.cause);
+  n.onEvent = (m) => {
+    if (m.t === "reward") onReward(m.kind);
+    else if (m.t === "picked") onPicked(m.kind);
+    else if (m.t === "bump") onBump();
+    else if (m.t === "missile") onMissile(m.owner, m.target);
+  };
   let closed = false;
   n.onClose = (reason) => {
     closed = true;
@@ -490,6 +521,90 @@ function updateLobby(now: number, dt: number) {
 
 $("btn-settings").addEventListener("click", () => { helpEl.style.display = "block"; paused = true; });
 
+// ---------- killstreaks, pickups, collisions: messages and sounds ----------
+const weaponsEl = $("weapons"), toastEl = $("toast");
+let toastUntil = 0;
+function toast(text: string, warn = false, ms = 1800) {
+  toastEl.textContent = text;
+  toastEl.classList.toggle("warn", warn);
+  toastEl.classList.add("show");
+  toastUntil = performance.now() + ms;
+}
+function onReward(kind: "missile" | "overdrive") {
+  audio.reward();
+  toast(kind === "missile" ? `Missile ready! ${controls.isTouch ? "Tap MISSILE" : "Press F"}` : "Gun overdrive! 8 seconds");
+}
+function onPicked(kind: "heal" | "shield") {
+  audio.pickup(kind);
+  toast(kind === "heal" ? "+45 health" : "Shield up: 6 seconds", false, 1200);
+}
+function onBump() { audio.bump(); toast("Mid-air collision!", true, 1200); }
+function onMissile(owner: number, target: number) {
+  audio.missileLaunch(owner === myId() ? 0 : 200);
+  if (target === myId() && owner !== myId()) toast("Missile locked on you! Turn hard", true, 2200);
+}
+function onPracticeEvent(e: GameEvent) {
+  const me = practiceMe.id;
+  if (e.type === "reward" && e.id === me) onReward(e.kind);
+  else if (e.type === "pickup" && e.pilot === me) onPicked(e.kind);
+  else if (e.type === "collision" && (e.a === me || e.b === me)) onBump();
+  else if (e.type === "missile_fired" && (e.owner === me || e.target === me)) onMissile(e.owner, e.target);
+}
+
+// ---------- pickups and missiles in the sky ----------
+const pickupMeshes = new Map<number, { g: THREE.Group; kind: string }>();
+function drawPickups(now: number) {
+  const list = net ? net.pickups : practice.pickups;
+  const seenP = new Set<number>();
+  for (const k of list) {
+    seenP.add(k.id);
+    let m = pickupMeshes.get(k.id);
+    if (m && m.kind !== k.kind) { scene.remove(m.g); m = undefined; }
+    if (!m) { m = { g: buildPickup(k.kind), kind: k.kind }; scene.add(m.g); pickupMeshes.set(k.id, m); }
+    m.g.visible = k.active && !lobbyShown;
+    m.g.position.set(k.x, k.y + Math.sin(now / 600 + k.id) * 2, k.z);
+    m.g.rotation.y = now / 900 + k.id;
+  }
+  for (const [id, m] of pickupMeshes) if (!seenP.has(id)) { scene.remove(m.g); pickupMeshes.delete(id); }
+}
+
+const missileMeshes = new Map<number, { g: THREE.Group; x: number; y: number; z: number; puff: number }>();
+const tmpLook = new THREE.Vector3();
+function drawMissiles(now: number, dt: number) {
+  const list = net ? net.remoteMissiles(now) : practice.missiles;
+  const seenM = new Set<number>();
+  for (const k of list) {
+    seenM.add(k.id);
+    let m = missileMeshes.get(k.id);
+    if (!m) { m = { g: buildMissile(), x: k.x, y: k.y, z: k.z, puff: 0 }; scene.add(m.g); missileMeshes.set(k.id, m); }
+    // point it the way it's moving
+    if (Math.hypot(k.x - m.x, k.y - m.y, k.z - m.z) > 0.01) {
+      m.g.position.set(m.x, m.y, m.z);
+      m.g.lookAt(tmpLook.set(k.x, k.y, k.z));
+    }
+    m.g.position.set(k.x, k.y, k.z);
+    m.x = k.x; m.y = k.y; m.z = k.z;
+    m.puff -= dt;
+    if (m.puff <= 0) { smoke.spawn(k.x, k.y, k.z); m.puff = 0.035; }
+  }
+  // a missile that's gone has hit something or run out: blow it up where it was
+  for (const [id, m] of missileMeshes) {
+    if (seenM.has(id)) continue;
+    explosions.boom(m.x, m.y, m.z);
+    audio.explosion(camDist(m.x, m.y, m.z) + 150);
+    scene.remove(m.g);
+    missileMeshes.delete(id);
+  }
+}
+
+// Phones: a gentle pull toward the red lead circle when it's close to the crosshair
+let touchPull = { turn: 0, pitch: 0 };
+function assistInput(i: ShipInput): ShipInput {
+  if (!controls.isTouch || (touchPull.turn === 0 && touchPull.pitch === 0)) return i;
+  const clamp = (v: number) => Math.max(-1, Math.min(1, v));
+  return { ...i, turn: clamp(i.turn + touchPull.turn), pitch: clamp(i.pitch + touchPull.pitch) };
+}
+
 // ---------- loop ----------
 const camPos = new THREE.Vector3(practiceMe.state.x, practiceMe.state.y + 6, practiceMe.state.z + 20);
 camera.position.copy(camPos);
@@ -507,7 +622,7 @@ const LEVEL: ShipInput = { turn: 0, pitch: 0, boost: false, quickTurn: false, fi
 function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  const input = paused ? LEVEL : controls.read();
+  const input = paused ? LEVEL : assistInput(controls.read());
   let first = true;
   const once = (): ShipInput => { const i = first ? input : { ...input, quickTurn: false }; first = false; return i; };
 
@@ -532,6 +647,7 @@ function frame(now: number) {
         for (const e of practice.events) {
           if (e.type === "hit") onHit(e.shooter, e.target);
           else if (e.type === "kill") onKill(e.killer, e.victim, e.cause);
+          else onPracticeEvent(e);
         }
         practice.events.length = 0;
       }
@@ -561,7 +677,9 @@ function frame(now: number) {
   let px = s.x, py = s.y, pz = s.z;
   if (net) { px += net.correction.x; py += net.correction.y; pz += net.correction.z; }
   placeMesh(myMesh, px, py, pz, s, dt);
-  myMesh.group.visible = st.alive && !(st.shield && Math.floor(now / 120) % 2 === 0);
+  myMesh.group.visible = st.alive;
+  myMesh.bubble.visible = st.alive && st.shield;
+  myMesh.bubble.position.set(px, py, pz);
   if (myWasAlive && !st.alive && !lobbyShown) boom(px, py, pz);
   myWasAlive = st.alive;
   spawnTracers(-1, input.fire && st.alive && !paused, px, py, pz, s, dt);
@@ -577,7 +695,9 @@ function frame(now: number) {
     if (m && m.color !== o.color) { scene.remove(m.group); m = undefined; }
     if (!m) { m = addPlaneMesh(o.color, o.bot ? 0xd94c4c : 0xf4ead5); meshes.set(o.id, m); }
     placeMesh(m, o.x, o.y, o.z, o, dt);
-    m.group.visible = o.alive && !(o.shield && Math.floor(now / 120) % 2 === 0);
+    m.group.visible = o.alive;
+    m.bubble.visible = o.alive && o.shield;
+    m.bubble.position.set(o.x, o.y, o.z);
     if (wasAlive.get(o.id) && !o.alive) boom(o.x, o.y, o.z);
     wasAlive.set(o.id, o.alive);
     spawnTracers(o.id, o.firing && o.alive, o.x, o.y, o.z, o, dt);
@@ -609,6 +729,10 @@ function frame(now: number) {
 
   tracers.update(dt);
   explosions.update(dt);
+  smoke.update(dt);
+  drawPickups(now);
+  drawMissiles(now, dt);
+  if (now > toastUntil) toastEl.classList.remove("show");
 
   // Hear the planes around you: louder as they close in, pitch dropping as they pass
   if (!lobbyShown) {
@@ -654,7 +778,15 @@ function frame(now: number) {
     show(leadEl, l.sx, l.sy);
     // the aim assist cone, in pixels at this zoom
     const focal = window.innerHeight / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
-    onTarget = Math.hypot(l.sx - cx, l.sy - cy) < COMBAT.aimAssist * focal;
+    const cone = (controls.isTouch ? COMBAT.touchAimAssist : COMBAT.aimAssist) * focal;
+    const offX = l.sx - cx, offY = l.sy - cy, off = Math.hypot(offX, offY);
+    onTarget = off < cone;
+    // phones: within about twice the assist cone, nudge the stick toward the lead circle
+    const pullZone = cone * 2.2;
+    if (controls.isTouch && off < pullZone && off > 2) {
+      const k = 0.35 * (1 - off / pullZone);
+      touchPull = { turn: (offX / off) * k, pitch: (-offY / off) * k };
+    } else touchPull = { turn: 0, pitch: 0 };
     const e = project(lead.ex, lead.ey, lead.ez);
     const len = Math.hypot(l.sx - e.sx, l.sy - e.sy);
     if (!e.behind && len > 6) {
@@ -662,7 +794,7 @@ function frame(now: number) {
       leadLine.style.width = `${len}px`;
       leadLine.style.transform = `rotate(${Math.atan2(l.sy - e.sy, l.sx - e.sx)}rad)`;
     } else leadLine.style.display = "none";
-  } else { leadEl.style.display = "none"; leadLine.style.display = "none"; }
+  } else { leadEl.style.display = "none"; leadLine.style.display = "none"; touchPull = { turn: 0, pitch: 0 }; }
   crosshair.classList.toggle("on", onTarget);
   leadEl.classList.toggle("on", onTarget);
   // On a computer, a small ring marks the mouse: the plane turns until the crosshair reaches it

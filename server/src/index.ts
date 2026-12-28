@@ -83,7 +83,7 @@ wss.on("connection", (ws) => {
     if (isBinary) return;
     // First message: {"t":"join","room":"<instanceId>","name":"..."}
     // TODO before public release: check the room against Discord's Activity Instance API.
-    let msg: { t?: unknown; room?: unknown; name?: unknown };
+    let msg: { t?: unknown; room?: unknown; name?: unknown; touch?: unknown };
     try { msg = JSON.parse(data.toString()); } catch { ws.close(4001, "bad join"); return; }
     const roomId = typeof msg.room === "string" && /^[\w-]{1,64}$/.test(msg.room) ? msg.room : null;
     const name = typeof msg.name === "string" ? msg.name.replace(/[^\p{L}\p{N} _.-]/gu, "").slice(0, 32) : "";
@@ -94,7 +94,7 @@ wss.on("connection", (ws) => {
       room = new Room(roomId, (r) => rooms.delete(r.id));
       rooms.set(roomId, room);
     }
-    pilot = room.join(ws, name);
+    pilot = room.join(ws, name, msg.touch === true);
     if (!pilot) { ws.send(JSON.stringify({ t: "full" })); ws.close(4002, "room full"); }
   });
 

@@ -3,7 +3,7 @@ import { stepPlane, type PlaneState } from "../../shared/flight.ts";
 import type { ShipInput } from "../../shared/sim.ts";
 import {
   decodeSnapshot, encodeInput, seqNewer, TICK_RATE,
-  type HitMsg, type KillMsg, type OwnStatus, type Phase, type RemotePlane, type RosterMsg, type ServerJson,
+  type HitMsg, type KillMsg, type OwnStatus, type Phase, type PickupsMsg, type RemoteMissile, type RemotePlane, type RosterMsg, type ServerJson,
 } from "../../shared/protocol.ts";
 
 const INTERP_DELAY_MS = 110; // draw other planes this far in the past, so there are two snapshots to blend
@@ -27,7 +27,9 @@ export class NetGame {
   connected = false;
   /** Your plane as predicted locally (what you see and steer). */
   predicted: PlaneState | null = null;
-  status: OwnStatus = { health: 100, alive: true, shield: false, firing: false, respawnIn: 0 };
+  status: OwnStatus = { health: 100, alive: true, shield: false, firing: false, respawnIn: 0, missiles: 0, overdrive: 0, streak: 0 };
+  pickups: PickupsMsg["list"] = [];
+  onEvent?: (m: ServerJson) => void;
   /** Visual offset after a server correction; fades out so corrections don't snap. */
   readonly correction = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 };
   /** How far the last server corrections moved the predicted plane; the renderer shifts its previous step by this. */
@@ -41,17 +43,18 @@ export class NetGame {
   private ws: WebSocket;
   private seq = 0;
   private pending: { seq: number; input: ShipInput }[] = [];
-  private buffer: { t: number; planes: Map<number, RemotePlane> }[] = [];
+  private buffer: { t: number; planes: Map<number, RemotePlane>; missiles: Map<number, RemoteMissile> }[] = [];
+  private mOut: RemoteMissile[] = [];
   private clockOffset: number | null = null;
   private lastTick = -1;
   private out: RemotePlane[] = [];
 
-  constructor(url: string, room: string, name: string) {
+  constructor(url: string, room: string, name: string, touch = false) {
     this.ws = new WebSocket(url);
     this.ws.binaryType = "arraybuffer";
     this.ws.onopen = () => {
       this.connected = true;
-      this.ws.send(JSON.stringify({ t: "join", room, name }));
+      this.ws.send(JSON.stringify({ t: "join", room, name, touch }));
     };
     this.ws.onclose = (e) => {
       this.connected = false;
@@ -68,6 +71,8 @@ export class NetGame {
     else if (msg.t === "roster") { this.roster = msg.players; this.bots = msg.bots; this.phase = msg.phase; this.phaseEndsAt = performance.now() + msg.timeLeft * 1000; this.onRoster?.(this.roster); }
     else if (msg.t === "hit") this.onHit?.(msg);
     else if (msg.t === "kill") this.onKill?.(msg);
+    else if (msg.t === "pickups") this.pickups = msg.list;
+    if (msg.t === "picked" || msg.t === "reward" || msg.t === "bump" || msg.t === "missile") this.onEvent?.(msg);
     else if (msg.t === "full") this.onClose?.("room is full");
   }
 
@@ -98,7 +103,9 @@ export class NetGame {
     this.clockOffset = this.clockOffset === null || offset < this.clockOffset ? offset : this.clockOffset + (offset - this.clockOffset) * 0.01;
     if (this.buffer.length && snap.tick <= this.lastTick) return; // old or repeated
     this.lastTick = snap.tick;
-    this.buffer.push({ t: serverMs + this.clockOffset, planes });
+    const missiles = new Map<number, RemoteMissile>();
+    for (const m of snap.missiles) missiles.set(m.id, m);
+    this.buffer.push({ t: serverMs + this.clockOffset, planes, missiles });
     while (this.buffer.length > 30) this.buffer.shift();
 
     if (snap.ownStatus) this.status = snap.ownStatus;
@@ -177,6 +184,28 @@ export class NetGame {
         yaw: lerpAngle(pa.yaw, pc.yaw, g), pitch: lerp(pa.pitch, pc.pitch, g),
         roll: lerp(pa.roll, pc.roll, g),
       });
+    }
+    return out;
+  }
+
+  /** Missiles in flight, blended between snapshots like the planes. */
+  remoteMissiles(now = performance.now()): RemoteMissile[] {
+    const t = now - INTERP_DELAY_MS;
+    const b = this.buffer;
+    const out = this.mOut;
+    out.length = 0;
+    if (b.length === 0) return out;
+    let i = b.length - 1;
+    while (i > 0 && b[i - 1].t > t) i--;
+    const a = b[Math.max(0, i - 1)], c = b[i];
+    const span = c.t - a.t;
+    const f = span > 0 ? Math.max(0, (t - a.t) / span) : 1;
+    for (const [id, mc] of c.missiles) {
+      const ma = a.missiles.get(id);
+      if (!ma) { out.push(mc); continue; }
+      // missiles fly straight-ish, so a little extrapolation past the newest snapshot is fine
+      const g = Math.min(f, 1.5);
+      out.push({ id, x: lerp(ma.x, mc.x, g), y: lerp(ma.y, mc.y, g), z: lerp(ma.z, mc.z, g) });
     }
     return out;
   }

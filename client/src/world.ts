@@ -304,3 +304,94 @@ export class Explosions {
     }
   }
 }
+
+// ---------- killstreak missiles, smoke trails, sky pickups, shield bubbles ----------
+/** A small missile pointing along +Z, so group.lookAt() aims it where it's going. */
+export function buildMissile(): THREE.Group {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 3.2, 6), flat(0xf2f2f2));
+  body.rotation.x = Math.PI / 2;
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.35, 0.9, 6), flat(0xd94c4c));
+  nose.rotation.x = Math.PI / 2;
+  nose.position.z = 2.05;
+  const glow = new THREE.Mesh(new THREE.IcosahedronGeometry(0.6, 0), new THREE.MeshBasicMaterial({ color: 0xffc04a }));
+  glow.position.z = -1.8;
+  const fins = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.08, 0.6), flat(0xd94c4c));
+  fins.position.z = -1.3;
+  const fins2 = fins.clone();
+  fins2.rotation.z = Math.PI / 2;
+  g.add(body, nose, glow, fins, fins2);
+  return g;
+}
+
+/** Grey puffs left behind missiles; a fixed pool that shrinks away. */
+export class Smoke {
+  readonly mesh: THREE.InstancedMesh;
+  private items: { p: THREE.Vector3; t: number }[] = [];
+  private live = 0;
+  private m = new THREE.Matrix4();
+  private q = new THREE.Quaternion();
+  private s = new THREE.Vector3();
+  constructor(private max = 260, private life = 1.2) {
+    this.mesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), flat(0xd8d8d8), max);
+    this.mesh.count = 0;
+    this.mesh.frustumCulled = false;
+    for (let i = 0; i < max; i++) this.items.push({ p: new THREE.Vector3(), t: 0 });
+  }
+  spawn(x: number, y: number, z: number) {
+    if (this.live >= this.max) return;
+    const it = this.items[this.live++];
+    it.p.set(x, y, z);
+    it.t = 0;
+  }
+  update(dt: number) {
+    let n = 0;
+    for (let i = 0; i < this.live; i++) {
+      const it = this.items[i];
+      it.t += dt;
+      if (it.t >= this.life) continue;
+      const k = it.t / this.life;
+      this.s.setScalar(0.8 + k * 2.4 * (1 - k) + 0.6 * (1 - k));
+      this.mesh.setMatrixAt(n, this.m.compose(it.p, this.q, this.s));
+      if (n !== i) { const keep = this.items[n]; this.items[n] = it; this.items[i] = keep; }
+      n++;
+    }
+    this.live = n;
+    this.mesh.count = n;
+    this.mesh.instanceMatrix.needsUpdate = true;
+  }
+  warmUp(on: boolean) {
+    if (on) { this.mesh.setMatrixAt(0, this.m.identity()); this.mesh.count = 1; } else this.mesh.count = this.live;
+  }
+}
+
+/** A floating orb: green with a white cross heals, blue shields. */
+export function buildPickup(kind: "heal" | "shield"): THREE.Group {
+  const g = new THREE.Group();
+  const color = kind === "heal" ? 0x5fe06a : 0x4ab0ff;
+  const core = new THREE.Mesh(
+    kind === "heal" ? new THREE.OctahedronGeometry(4, 0) : new THREE.IcosahedronGeometry(4.2, 0),
+    new THREE.MeshLambertMaterial({ color, emissive: color, emissiveIntensity: 0.55, flatShading: true }),
+  );
+  g.add(core);
+  if (kind === "heal") {
+    const white = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const a = new THREE.Mesh(new THREE.BoxGeometry(5.5, 1.5, 1.5), white);
+    const b = new THREE.Mesh(new THREE.BoxGeometry(1.5, 5.5, 1.5), white);
+    g.add(a, b);
+  }
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(7, 0.35, 6, 24), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.6 }));
+  ring.rotation.x = Math.PI / 2;
+  g.add(ring);
+  return g;
+}
+
+/** See-through bubble shown around a shielded plane. */
+export function buildBubble(): THREE.Mesh {
+  const m = new THREE.Mesh(
+    new THREE.IcosahedronGeometry(8, 1),
+    new THREE.MeshBasicMaterial({ color: 0x6cc4ff, transparent: true, opacity: 0.22, depthWrite: false }),
+  );
+  m.visible = false;
+  return m;
+}

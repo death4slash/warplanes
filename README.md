@@ -22,6 +22,9 @@ practice mode with local bots.
   all three; the last starts the server and connects scripted players).
 - `client/` – Vite + TypeScript + Three.js. `src/discord.ts` handles Discord login, `src/net.ts` the online play.
 - Rooms run a lobby (everyone ticks Ready), a 3-second countdown, a 3-minute match and a 10-second results screen. Late joiners can jump into a running match.
+- Mid-air collisions hurt both planes (55 damage each) and knock them apart. Five heal (+45) and shield (6 s) orbs float in the sky and come back 18 s after someone grabs one.
+- Killstreaks: a homing missile at 3, 6 and 9 kills in a row (F or the MISSILE button), and 8 seconds of gun overdrive at 5. Bots use missiles too.
+- Phones and tablets get a wider aim-assist cone and a gentle pull toward the lead circle.
 - Sound and music are generated in the browser with the Web Audio API (`client/src/audio.ts`), so there are no audio files to license.
 - `server/` – Express + `ws`: `POST /api/token` (Discord OAuth2 code → access token), the game socket at `/ws`,
   and the built client. `src/game.ts` runs the rooms: 30 steps a second, 20 snapshots a second, up to 10 players,
